@@ -44,6 +44,9 @@ const MAIN_TOPIC_KEYWORDS = [
   [/匀变速|直线运动|加速|减速|自由落体|运动图象|位移|速度|加速度|质点|参考系|打点计时器/, '匀变速直线运动'],
 ];
 
+/** 首页题目列表每次渲染/加载的题目数量（题量较大时避免一次渲染近 2000 张卡片） */
+const LIST_PAGE_SIZE = 40;
+
 const App = {
   state: {
     view: 'home',              // home | papers | compose | notes | detail
@@ -57,6 +60,8 @@ const App = {
       region: [],     // 地区
     },
     keyword: '',
+    listLimit: LIST_PAGE_SIZE, // 首页题目列表当前显示数量（点击「加载更多」递增）
+    _querySig: null,           // 上次筛选条件/关键词签名（变化时重置分页，状态刷新时保留）
     // 侧边栏 facet 折叠状态
     facetOpen: { topic: true, type: true, series: false, mistake: false, year: false, region: false },
     questions: [],
@@ -65,6 +70,7 @@ const App = {
     paperKey: null,          // 当前打开的试卷分组键（按试卷浏览 → 试卷页）
     detailFromPaper: null,   // 从试卷页进入答案解析时的返回目标试卷
     paperExportMode: 'both', // 按试卷浏览导出内容：questions=仅试题 / answers=仅答案 / both=试题+答案
+    paperFilter: { year: '', region: '' }, // 按试卷浏览的年份 / 省份检索条件（空字符串=全部）
     composeDraft: { title: '物理测试卷', subtitle: '', mode: 'both' }, // 组卷表单草稿（重绘/再次组卷时保留）
     expandedRecords: new Set(), // 组卷记录中展开查看题目的记录 id
     seedQuestions: [],       // 内置试卷题目（来自 data/2026-banks.js，仅内存，不写入浏览器存储）
@@ -197,7 +203,9 @@ const App = {
 
   /** ============ 数据 ============ */
   getAll() {
-    const flags = DB.load().mistakeFlags || {};
+    const data = DB.load();
+    const flags = data.mistakeFlags || {};
+    const tagMap = data.mistakeTags || {};
     const seedSources = this.state.seedSources;
     const stored = DB.getQuestions();
     // 过滤旧版遗留在存储中的内置试卷，避免与内存种子重复
@@ -209,6 +217,7 @@ const App = {
       : userQs;
     all.forEach(q => {
       if (Object.prototype.hasOwnProperty.call(flags, q.id)) q.mistake = !!flags[q.id];
+      q.mistakeTags = Array.isArray(tagMap[q.id]) ? tagMap[q.id].slice() : [];
     });
     return all;
   },
@@ -217,6 +226,12 @@ const App = {
   applyFilters() {
     const all = this.getAll();
     const f = this.state.filters;
+    // 筛选条件 / 关键词变化时重置分页；仅易错/组卷等状态刷新时保留已加载数量
+    const sig = JSON.stringify([f, this.state.keyword]);
+    if (this.state._querySig !== sig) {
+      this.state._querySig = sig;
+      this.state.listLimit = LIST_PAGE_SIZE;
+    }
 
     let list = all;
 
@@ -337,10 +352,11 @@ const App = {
     const facets = [
       { key: 'topic', title: '主专题', options: MAIN_TOPICS },
       { key: 'type', title: '题型', options: PHYSICS_TYPES },
-      { key: 'series', title: '卷系', options: SERIES_LIST },
+      // 卷系/年份/地区只显示题库中实际有题目的选项（深中本地卷始终保留），避免出现大量空目录
+      { key: 'series', title: '卷系', options: this.facetOptions(SERIES_LIST, facetData.series, f.series, ['深中本地卷']) },
       { key: 'mistake', title: '易错题', options: MISTAKE_OPTIONS },
-      { key: 'year', title: '年份', options: this.genYears() },
-      { key: 'region', title: '地区', options: REGION_LIST },
+      { key: 'year', title: '年份', options: this.facetOptions(this.genYears(), facetData.year, f.year) },
+      { key: 'region', title: '地区', options: this.facetOptions(REGION_LIST, facetData.region, f.region) },
     ];
 
     const hasActive = Object.values(f).some(v => v && v.length);
@@ -402,21 +418,77 @@ const App = {
     return map;
   },
 
+  /**
+   * 筛选目录的选项过滤：只保留题库中有题目的选项 + 指定保留项 + 当前已选项；
+   * 题库中出现但不在基础列表里的新值（如新导入的卷系/地区）追加在后面。
+   */
+  facetOptions(baseList, counts, selected, alwaysKeep = []) {
+    const cnt = counts || {};
+    const sel = new Set(selected || []);
+    const keep = new Set(alwaysKeep || []);
+    const opts = baseList.filter(o => (cnt[o] || 0) > 0 || keep.has(o) || sel.has(o));
+    Object.keys(cnt).forEach(o => {
+      if ((cnt[o] || 0) > 0 && !opts.includes(o)) opts.push(o);
+    });
+    return opts;
+  },
+
+  /** 是否有筛选条件或搜索关键词 */
+  hasActiveQuery() {
+    const f = this.state.filters;
+    return !!this.state.keyword || Object.values(f).some(v => v && v.length);
+  },
+
+  /** 首页「按年份浏览」模式：无任何筛选/关键词且题库含多个年份时，先展示年份卡片 */
+  isYearDirectory() {
+    return this.state.view === 'home' && !this.hasActiveQuery() && this.presentYears().length > 1;
+  },
+
+  /** 按年份汇总题目数与试卷数（年份倒序） */
+  presentYears() {
+    const map = {};
+    this.getAll().forEach(q => {
+      const y = String(q.year || '').trim();
+      if (!y) return;
+      if (!map[y]) map[y] = { year: y, count: 0, papers: new Set() };
+      map[y].count++;
+      map[y].papers.add(this.paperKey(q));
+    });
+    return Object.values(map)
+      .map(x => ({ year: x.year, count: x.count, paperCount: x.papers.size }))
+      .sort((a, b) => Number(b.year) - Number(a.year));
+  },
+
   renderResultBar() {
     const bar = document.getElementById('resultBar');
     const list = this.state.questions;
     const all = this.getAll();
     const f = this.state.filters;
-    const hasFilter = Object.values(f).some(v => v.length) || this.state.keyword;
 
-    if (this.state.view === 'home') {
-      if (hasFilter) {
-        bar.innerHTML = `<div class="hit-info">当前筛选命中 <b>${list.length}</b> 题 · 涉及 ${all.length} 题</div>`;
+    if (this.state.view !== 'home') {
+      bar.innerHTML = '';
+      return;
+    }
+
+    if (!this.hasActiveQuery()) {
+      if (this.isYearDirectory()) {
+        const years = this.presentYears();
+        const paperCount = new Set(all.map(q => this.paperKey(q))).size;
+        bar.innerHTML = `<div class="hit-info">共 <b>${all.length}</b> 题 · <b>${paperCount}</b> 份试卷（${years.length} 个年份），请选择年份开始浏览</div>`;
       } else {
         bar.innerHTML = `<div class="hit-info">共 <b>${list.length}</b> 道题目</div>`;
       }
+      return;
+    }
+
+    const back = f.year.length ? '<a class="btn-link year-back" data-action="clear-year">← 全部年份</a>' : '';
+    const onlyYear = f.year.length === 1 && !this.state.keyword
+      && ['topic', 'type', 'series', 'mistake', 'region'].every(k => !f[k].length);
+    if (onlyYear) {
+      const paperCount = new Set(list.map(q => this.paperKey(q))).size;
+      bar.innerHTML = `<div class="hit-info year-bar">${back}<span>${escapeHtml(f.year[0])} 年 · 共 <b>${list.length}</b> 道题目 · ${paperCount} 份试卷</span></div>`;
     } else {
-      bar.innerHTML = '';
+      bar.innerHTML = `<div class="hit-info year-bar">${back}<span>当前筛选命中 <b>${list.length}</b> 题 · 涉及 ${all.length} 题</span></div>`;
     }
   },
 
@@ -429,6 +501,12 @@ const App = {
       return;
     }
 
+    // 首页默认：先按年份选择，避免一次渲染全部题目（近 2000 题）
+    if (this.isYearDirectory()) {
+      this.renderYearDirectory(listEl);
+      return;
+    }
+
     if (list.length === 0) {
       listEl.innerHTML = `<div class="empty-state">
         <div class="empty-icon">📭</div>
@@ -438,19 +516,51 @@ const App = {
       return;
     }
 
-    listEl.innerHTML = list.map((q, i) => this.questionCardHtml(q, i)).join('');
+    const limit = Math.max(this.state.listLimit || LIST_PAGE_SIZE, LIST_PAGE_SIZE);
+    const shown = list.slice(0, limit);
+    let html = shown.map((q, i) => this.questionCardHtml(q, i)).join('');
+    if (list.length > shown.length) {
+      const remain = list.length - shown.length;
+      html += `<div class="load-more">
+        <span class="load-more-info">已显示 ${shown.length} / ${list.length} 题</span>
+        <button type="button" class="btn" data-action="load-more">加载更多（再显示 ${Math.min(LIST_PAGE_SIZE, remain)} 题）</button>
+      </div>`;
+    }
+    listEl.innerHTML = html;
     this.renderMath(listEl);
+  },
+
+  /** 首页年份选择卡片 */
+  renderYearDirectory(listEl) {
+    const years = this.presentYears();
+    const all = this.getAll();
+    const paperCount = new Set(all.map(q => this.paperKey(q))).size;
+    listEl.innerHTML = `<div class="year-directory">
+      <div class="year-dir-head">
+        <span>按年份浏览</span>
+        <span>共 ${years.length} 个年份 · ${paperCount} 份试卷 · ${all.length} 题</span>
+      </div>
+      <div class="year-grid">
+        ${years.map(y => `
+          <button type="button" class="year-card" data-action="pick-year" data-year="${escapeAttr(y.year)}">
+            <span class="year-num">${escapeHtml(y.year)}</span>
+            <span class="year-meta">${y.paperCount} 份试卷 · ${y.count} 题</span>
+            <span class="year-enter">查看该年试题 →</span>
+          </button>
+        `).join('')}
+      </div>
+      <p class="year-dir-hint">点击年份进入试题列表（每次先显示 ${LIST_PAGE_SIZE} 题，可继续「加载更多」）；也可在上方搜索框跨年份检索，或在左侧「年份」中多选筛选。</p>
+    </div>`;
   },
 
   /** 单道题目卡片 HTML（题目检索与试卷页共用） */
   questionCardHtml(q, i) {
     const topicsHtml = (q.topics || []).map(t => `<a class="topic-tag" data-topic="${escapeAttr(t)}">${escapeHtml(t)}</a>`).join('');
     const selectedCls = this.state.selected.has(q.id) ? ' selected' : '';
-    const typeBadge = this.typeBadge(q.type);
     return `<div class="question-card${selectedCls}" data-id="${q.id}">
       <div class="q-head">
         <span class="q-no">第 ${i + 1} 题</span>
-        <span class="q-type ${q.type}">${typeBadge}${q.type}</span>
+        <span class="q-type ${q.type}">${q.type}</span>
         ${q.series ? `<span class="tag series">${escapeHtml(q.series)}</span>` : ''}
         ${q.year ? `<span class="tag year">${q.year} 年</span>` : ''}
         ${q.region ? `<span class="tag region">${escapeHtml(q.region)}</span>` : ''}
@@ -459,6 +569,7 @@ const App = {
       <div class="q-stem">${this.renderStem(q)}</div>
       ${q.options && q.options.length ? `<div class="q-options">${q.options.map(o => `<div class="q-opt">${this.renderRich(o, q.images)}</div>`).join('')}</div>` : ''}
       <div class="q-topics">${topicsHtml}</div>
+      ${this.mistakeTagsHtml(q)}
       <div class="q-actions">
         <a class="btn-link" data-action="detail" data-id="${q.id}">答案解析 →</a>
         <a class="btn-link" data-action="toggle" data-id="${q.id}">${selectedCls ? '移出组卷' : '加入组卷'}</a>
@@ -468,9 +579,17 @@ const App = {
     </div>`;
   },
 
-  typeBadge(t) {
-    const map = { '单选题': '单', '多选题': '多', '实验题': '实', '计算题': '计' };
-    return map[t] || '';
+  /** 易错题归因标签（仅已加入易错题的题目显示，点击可多选/取消） */
+  mistakeTagsHtml(q) {
+    if (!q.mistake) return '';
+    const selected = q.mistakeTags || [];
+    return `<div class="mistake-tags">
+      <span class="mistake-tags-label">易错标签：</span>
+      ${MISTAKE_TAGS.map(t => {
+        const on = selected.includes(t);
+        return `<button type="button" class="mistake-tag${on ? ' on' : ''}" data-action="mistake-tag" data-id="${escapeAttr(q.id)}" data-tag="${escapeAttr(t)}" title="${on ? '点击取消该标签' : '点击添加该标签'}">${escapeHtml(t)}</button>`;
+      }).join('')}
+    </div>`;
   },
 
   /** 渲染题干（支持图片占位符和公式） */
@@ -611,35 +730,53 @@ const App = {
           key,
           title: q.source || key,
           meta: this.paperMeta([q]),
+          year: String(q.year == null ? '' : q.year).trim(),
+          region: q.region || '',
           questions: [],
         };
       }
       papers[key].questions.push(q);
     });
 
-    const list = Object.values(papers);
-    if (list.length === 0) {
+    const all = Object.values(papers);
+    if (all.length === 0) {
       main.innerHTML = `<div class="panel-page"><a class="back-link" data-action="back">← 返回检索</a>
         <div class="empty-state"><div class="empty-icon">🗂️</div><p>暂无试卷</p><p class="empty-hint">导入试卷后，这里会按试卷分组展示</p></div></div>`;
       return;
     }
 
     // 按年份倒序排列（同年保持载入顺序）
-    list.sort((a, b) => {
+    all.sort((a, b) => {
       const ya = parseInt((a.title.match(/\d{4}/) || ['0'])[0]);
       const yb = parseInt((b.title.match(/\d{4}/) || ['0'])[0]);
       return yb - ya;
     });
 
-    main.innerHTML = `<div class="panel-page">
-      <a class="back-link" data-action="back">← 返回检索</a>
-      <h2>按试卷浏览</h2>
-      <div class="paper-toolbar">
-        <p class="panel-sub">共 ${list.length} 份试卷 · 按年份倒序 · 点击试卷查看具体试题，或直接一键导出整卷</p>
-        <label class="mode-label">导出内容：${this.exportModeSelectHtml('paperExportMode', this.state.paperExportMode)}</label>
-      </div>
-      <div class="paper-list">
-        ${list.map(p => `
+    // 年份 / 省份选项（基于全部试卷统计）
+    const yearCount = {};
+    const regionCount = {};
+    all.forEach(p => {
+      if (p.year) yearCount[p.year] = (yearCount[p.year] || 0) + 1;
+      if (p.region) regionCount[p.region] = (regionCount[p.region] || 0) + 1;
+    });
+    const yearOpts = Object.keys(yearCount).sort((a, b) => Number(b) - Number(a));
+    const regionOpts = REGION_LIST
+      .filter(r => regionCount[r])
+      .concat(Object.keys(regionCount).filter(r => !REGION_LIST.includes(r)).sort());
+
+    // 兼容数据变化：已不存在的筛选值自动清除
+    const pf = this.state.paperFilter || (this.state.paperFilter = { year: '', region: '' });
+    if (pf.year && !yearCount[pf.year]) pf.year = '';
+    if (pf.region && !regionCount[pf.region]) pf.region = '';
+    const hasFilter = !!(pf.year || pf.region);
+
+    const list = all.filter(p => (!pf.year || p.year === pf.year) && (!pf.region || p.region === pf.region));
+    const countText = hasFilter
+      ? `筛选出 ${list.length} 份试卷（全部 ${all.length} 份）· 按年份倒序 · 点击试卷查看具体试题，或直接一键导出整卷`
+      : `共 ${list.length} 份试卷 · 按年份倒序 · 点击试卷查看具体试题，或直接一键导出整卷`;
+
+    const listHtml = list.length
+      ? list.map(p => `
           <div class="paper-item" data-action="paper" data-id="${escapeAttr(p.key)}">
             <div>
               <div class="paper-title">${escapeHtml(p.title)}</div>
@@ -650,8 +787,39 @@ const App = {
               <button type="button" class="btn sm" data-action="paper-export" data-id="${escapeAttr(p.key)}">导出试卷</button>
             </div>
           </div>
-        `).join('')}
+        `).join('')
+      : `<div class="empty-state">
+          <div class="empty-icon">🔍</div>
+          <p>没有符合筛选条件的试卷</p>
+          <p class="empty-hint">换个年份或省份试试，或清除筛选查看全部 ${all.length} 份试卷</p>
+          <p style="margin-top:12px"><button type="button" class="btn sm" data-action="reset-paper-filter">清除筛选</button></p>
+        </div>`;
+
+    const filterSummary = [pf.year ? pf.year + ' 年' : '', pf.region].filter(Boolean).join(' · ');
+    main.innerHTML = `<div class="panel-page">
+      <a class="back-link" data-action="back">← 返回检索</a>
+      <h2>按试卷浏览</h2>
+      <div class="paper-filters">
+        <label class="mode-label">年份：
+          <select class="mode-select" id="paperYearFilter">
+            <option value="">全部年份（${all.length}）</option>
+            ${yearOpts.map(y => `<option value="${escapeAttr(y)}"${pf.year === y ? ' selected' : ''}>${escapeHtml(y)} 年（${yearCount[y]}）</option>`).join('')}
+          </select>
+        </label>
+        <label class="mode-label">省份：
+          <select class="mode-select" id="paperRegionFilter">
+            <option value="">全部省份（${all.length}）</option>
+            ${regionOpts.map(r => `<option value="${escapeAttr(r)}"${pf.region === r ? ' selected' : ''}>${escapeHtml(r)}（${regionCount[r]}）</option>`).join('')}
+          </select>
+        </label>
+        ${hasFilter ? '<button type="button" class="btn sm" data-action="reset-paper-filter">重置筛选</button>' : ''}
+        <span class="paper-filter-info">${hasFilter ? `已筛选：${escapeHtml(filterSummary)}` : '可按年份、省份检索试卷'}</span>
       </div>
+      <div class="paper-toolbar">
+        <p class="panel-sub">${countText}</p>
+        <label class="mode-label">导出内容：${this.exportModeSelectHtml('paperExportMode', this.state.paperExportMode)}</label>
+      </div>
+      <div class="paper-list">${listHtml}</div>
     </div>`;
   },
 
@@ -695,16 +863,23 @@ const App = {
         <p>为张半仙物理题库，面向高中物理。</p>
         <p>本项目由深圳中学物理组张老师提出创意，用于高考物理真题与深中本地题库的整理、检索与组卷。（后续会增加AI改编题和原创命题的功能）</p>
 
+        <h3>题目检索与按年份浏览</h3>
+        <p>题库覆盖 2021–2026 年各地高考物理真题。首页先按<b>年份</b>展示（每张卡片显示该年试卷数与题数），点击某年进入该年试题列表；列表每次显示 40 题，底部可点「加载更多」，避免一次渲染过多题目。列表上方「← 全部年份」可返回年份选择。</p>
+        <p>也可直接在搜索框输入关键词跨年份检索（如「牛顿运动定律」「光学」），或在左侧目录按主专题 / 题型 / 卷系 / 易错题 / 年份 / 地区组合筛选。</p>
+
         <h3>知识点体系</h3>
         <p>主专题按人教版新教材（必修1/2/3 + 选择性必修1/2/3）章节目录归纳，覆盖高中物理全部知识板块。</p>
+
+        <h3>易错题</h3>
+        <p>题目卡片点「加入易错题」即可标记；易错题下方会显示「易错标签」一行，可点击手动多选归因标签：<b>审题问题 / 模型建立 / 临界信息 / 过程把握 / 计算能力 / 假设推理 / 讨论检验</b>，再点一次取消；移出易错题时同时清除该题标签。</p>
 
         <h3>组卷与导出</h3>
         <p>在题目检索中「加入组卷」，可在「组卷」页排序并导出为 Word（.docx），支持三种导出形式：<b>仅试题</b>、<b>仅答案</b>、<b>试题 + 答案</b>。</p>
         <p>每次导出后组卷题目会自动清空，同时生成一条组卷记录并保留在「组卷」页下方；可查看题目清单、再次载入组卷或删除记录。</p>
-        <p>在「按试卷浏览」中，每份试卷除查看试题外，还可选择导出形式后一键导出整卷。</p>
+        <p>在「按试卷浏览」中，可按<b>年份</b>、<b>省份</b>筛选试卷；每份试卷除查看试题外，还可选择导出形式后一键导出整卷。</p>
 
         <h3>致谢</h3>
-        <p>框架参考深中高考数学题库（深圳中学张铎老师创意、罗承成老师搭建）完成。</p>
+        <p>框架参考深中高考数学题库完成，特别鸣谢罗承成老师的相关技术指导。</p>
       </div>
     </div>`;
   },
@@ -721,7 +896,7 @@ const App = {
         <a class="back-link" data-action="back">← ${this.state.detailFromPaper ? '返回本卷试题' : '返回列表'}</a>
         <div class="question-card">
           <div class="q-head">
-            <span class="q-type ${q.type}">${this.typeBadge(q.type)}${q.type}</span>
+            <span class="q-type ${q.type}">${q.type}</span>
             ${q.series ? `<span class="tag series">${escapeHtml(q.series)}</span>` : ''}
             ${q.year ? `<span class="tag year">${q.year} 年</span>` : ''}
             ${q.region ? `<span class="tag region">${escapeHtml(q.region)}</span>` : ''}
@@ -731,6 +906,7 @@ const App = {
           <div class="q-stem detail-stem">${this.renderStem(q)}</div>
           ${q.options && q.options.length ? `<div class="q-options">${q.options.map(o => `<div class="q-opt">${this.renderRich(o, q.images)}</div>`).join('')}</div>` : ''}
           <div class="q-topics">${topicsHtml}</div>
+          ${this.mistakeTagsHtml(q)}
         </div>
         <div class="answer-box">
           <div class="answer-title">答案</div>
@@ -769,7 +945,7 @@ const App = {
             <div class="question-card">
               <div class="q-head">
                 <span class="q-no">第 ${i + 1} 题</span>
-                <span class="q-type ${q.type}">${this.typeBadge(q.type)}${q.type}</span>
+                <span class="q-type ${q.type}">${q.type}</span>
               </div>
               <div class="q-stem">${this.renderStem(q)}</div>
               ${q.options && q.options.length ? `<div class="q-options">${q.options.map(o => `<div class="q-opt">${this.renderRich(o, q.images)}</div>`).join('')}</div>` : ''}
@@ -824,7 +1000,7 @@ const App = {
       const detail = expanded ? `<div class="record-detail">
           ${qs.map((q, i) => `<div class="record-q">
             <span class="record-q-no">${i + 1}.</span>
-            ${q.type ? `<span class="q-type ${escapeAttr(q.type)}">${this.typeBadge(q.type)}${escapeHtml(q.type)}</span>` : ''}
+            ${q.type ? `<span class="q-type ${escapeAttr(q.type)}">${escapeHtml(q.type)}</span>` : ''}
             ${q.source ? `<span class="record-q-src">${escapeHtml(q.source)}</span>` : ''}
             <span class="record-q-stem">${escapeHtml(this.plainPreview(q.stem, 80))}</span>
           </div>`).join('')}
@@ -948,7 +1124,7 @@ const App = {
       <div class="preview-head">识别结果预览（共 ${questions.length} 题）</div>
       ${questions.map((q, i) => `
         <div class="preview-item">
-          <div class="preview-no">${i + 1}. <span class="q-type ${q.type}">${this.typeBadge(q.type)}${q.type}</span></div>
+          <div class="preview-no">${i + 1}. <span class="q-type ${q.type}">${q.type}</span></div>
           <div class="preview-stem">${this.renderStem(q)}</div>
           ${q.options && q.options.length ? `<div class="preview-opt">${q.options.map(o => this.renderRich(o, q.images)).join('　')}</div>` : ''}
           ${q.answer ? `<div class="preview-ans">答：${this.renderRich(q.answer, q.images)}</div>` : ''}
@@ -1099,6 +1275,8 @@ const App = {
     const next = !q.mistake;
     data.mistakeFlags = data.mistakeFlags || {};
     data.mistakeFlags[id] = next;
+    data.mistakeTags = data.mistakeTags || {};
+    if (!next) delete data.mistakeTags[id]; // 移出易错题时同时清除它的易错标签
     // 用户手动导入的题目同步更新题目字段
     const storedQ = (data.questions || []).find(x => x.id === id);
     if (storedQ) storedQ.mistake = next;
@@ -1108,7 +1286,33 @@ const App = {
       alert('保存失败：' + (err && err.message || err));
       return;
     }
-    this.refresh();
+    if (this.state.view === 'detail') this.showDetail(id, document.getElementById('mainContent'));
+    else this.refresh();
+  },
+
+  /** 手动增加 / 取消易错题归因标签（多选，仅对已加入易错题的题目有效） */
+  async toggleMistakeTag(id, tag) {
+    const q = this.getAll().find(x => x.id === id);
+    if (!q || !q.mistake) return;
+    if (!MISTAKE_TAGS.includes(tag)) return;
+    const data = DB.load();
+    data.mistakeFlags = data.mistakeFlags || {};
+    data.mistakeFlags[id] = true;
+    data.mistakeTags = data.mistakeTags || {};
+    const tags = Array.isArray(data.mistakeTags[id]) ? data.mistakeTags[id].slice() : [];
+    const idx = tags.indexOf(tag);
+    if (idx >= 0) tags.splice(idx, 1);
+    else tags.push(tag);
+    if (tags.length) data.mistakeTags[id] = tags;
+    else delete data.mistakeTags[id];
+    try {
+      await DB.save(data);
+    } catch (err) {
+      alert('保存失败：' + (err && err.message || err));
+      return;
+    }
+    if (this.state.view === 'detail') this.showDetail(id, document.getElementById('mainContent'));
+    else this.refresh();
   },
 
   removeSelect(id) {
@@ -1237,10 +1441,15 @@ const App = {
       switch (action) {
         case 'paper': this.navigate('paper', id); break;
         case 'paper-export': this.exportPaperGroup(id); break;
+        case 'reset-paper-filter':
+          this.state.paperFilter = { year: '', region: '' };
+          this.renderPapers(document.getElementById('mainContent'));
+          break;
         case 'backPapers': this.navigate('papers'); break;
         case 'detail': this.navigate('detail', id); break;
         case 'toggle': this.toggleSelect(id); break;
         case 'mistake': this.toggleMistake(id); break;
+        case 'mistake-tag': this.toggleMistakeTag(id, actionEl.dataset.tag); break;
         case 'untoggle': this.removeSelect(id); break;
         case 'record-toggle': this.toggleRecord(id); break;
         case 'record-reload': this.reloadRecord(id); break;
@@ -1263,6 +1472,13 @@ const App = {
     const mainContent = document.getElementById('mainContent');
     mainContent.addEventListener('change', (e) => {
       const t = e.target;
+      if (t.id === 'paperYearFilter' || t.id === 'paperRegionFilter') {
+        const yEl = document.getElementById('paperYearFilter');
+        const rEl = document.getElementById('paperRegionFilter');
+        this.state.paperFilter = { year: yEl ? yEl.value : '', region: rEl ? rEl.value : '' };
+        if (this.state.view === 'papers') this.renderPapers(mainContent);
+        return;
+      }
       if (t.id === 'paperExportMode') {
         this.state.paperExportMode = t.value;
       } else if (t.id === 'composeExportMode') {
@@ -1298,9 +1514,26 @@ const App = {
       const action = actionEl.dataset.action;
       const id = actionEl.dataset.id;
       switch (action) {
+        case 'pick-year':
+          this.state.filters.year = [actionEl.dataset.year];
+          this.refresh();
+          break;
+        case 'load-more':
+          this.state.listLimit = Math.min((this.state.listLimit || LIST_PAGE_SIZE) + LIST_PAGE_SIZE, this.state.questions.length);
+          this.renderList();
+          break;
         case 'detail': this.navigate('detail', id); break;
         case 'toggle': this.toggleSelect(id); break;
         case 'mistake': this.toggleMistake(id); break;
+        case 'mistake-tag': this.toggleMistakeTag(id, actionEl.dataset.tag); break;
+      }
+    });
+
+    // 结果栏：清除年份筛选（回到「全部年份」选择页）
+    document.getElementById('resultBar').addEventListener('click', (e) => {
+      if (e.target.closest('[data-action="clear-year"]')) {
+        this.state.filters.year = [];
+        this.refresh();
       }
     });
 
