@@ -118,7 +118,20 @@ body {
   flex-shrink: 0;
   position: sticky;
   top: 80px;
+  /* 目录全部展开时高度会超过视口：侧栏自身独立上下滚动，不撑出页面也不被截断 */
+  max-height: calc(100vh - 96px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: #c3cad8 transparent;
+  /* 给滚动条留一点空隙，避免贴住卡片阴影 */
+  margin: -2px -4px -2px -2px;
+  padding: 2px 4px 2px 2px;
 }
+.sidebar::-webkit-scrollbar { width: 6px; }
+.sidebar::-webkit-scrollbar-track { background: transparent; }
+.sidebar::-webkit-scrollbar-thumb { background: #c3cad8; border-radius: 3px; }
+.sidebar::-webkit-scrollbar-thumb:hover { background: #98a2b3; }
 .panel {
   background: #fff;
   border-radius: 10px;
@@ -182,8 +195,6 @@ body {
 
 .facet-list {
   padding: 4px 8px 10px;
-  max-height: 280px;
-  overflow-y: auto;
 }
 .facet-item {
   display: flex;
@@ -302,6 +313,35 @@ body {
 .q-opt { margin-bottom: 3px; }
 .q-topics { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
 
+/* 易错题归因标签（加入易错题后显示，可手动多选） */
+.mistake-tags {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: 2px 0 10px;
+  padding: 8px 10px;
+  background: #fff5f8;
+  border: 1px dashed #f3c1d3;
+  border-radius: 6px;
+}
+.mistake-tags-label { font-size: 12px; font-weight: 600; color: #c2255c; white-space: nowrap; }
+.mistake-tag {
+  padding: 2px 10px;
+  font-size: 12px;
+  line-height: 1.6;
+  color: #a61e4d;
+  background: #fff;
+  border: 1px solid #f0c6d6;
+  border-radius: 12px;
+  cursor: pointer;
+  transition: all .15s;
+  white-space: nowrap;
+}
+.mistake-tag:hover { border-color: #d6336c; color: #d6336c; }
+.mistake-tag.on { background: #d6336c; border-color: #d6336c; color: #fff; font-weight: 600; }
+.mistake-tag.on:hover { background: #c2255c; border-color: #c2255c; color: #fff; }
+
 .topic-tag {
   display: inline-block;
   padding: 2px 10px;
@@ -330,6 +370,68 @@ body {
 }
 .btn-link:hover { text-decoration: underline; }
 .q-actions .q-id { margin-left: auto; }
+
+/* ============ 首页年份浏览 / 分页加载 ============ */
+.year-directory {
+  background: var(--card-bg);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  box-shadow: var(--shadow);
+  padding: 20px;
+}
+.year-dir-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+  font-size: 15px;
+  font-weight: 600;
+}
+.year-dir-head span:last-child { font-size: 12px; color: var(--text-faint); font-weight: 400; }
+.year-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
+  gap: 12px;
+}
+.year-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  padding: 14px 16px;
+  background: #f8faff;
+  border: 1px solid #dbe4fb;
+  border-radius: 8px;
+  cursor: pointer;
+  text-align: left;
+  font-family: inherit;
+  transition: all .15s;
+}
+.year-card:hover {
+  border-color: var(--primary);
+  background: var(--primary-light);
+  box-shadow: 0 2px 8px rgba(47,111,237,0.12);
+  transform: translateY(-1px);
+}
+.year-num { font-size: 24px; font-weight: 700; color: var(--primary); line-height: 1.2; letter-spacing: .5px; }
+.year-meta { font-size: 12px; color: var(--text-muted); }
+.year-enter { font-size: 12px; color: var(--primary); margin-top: 4px; }
+.year-dir-hint { margin-top: 14px; font-size: 12px; color: var(--text-faint); }
+
+.year-bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.year-back { font-size: 13px; color: var(--primary); text-decoration: none; }
+.year-back:hover { text-decoration: underline; }
+
+.load-more {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 18px 0 6px;
+}
+.load-more-info { font-size: 12px; color: var(--text-faint); }
 
 /* ============ 空状态 ============ */
 .empty-state { text-align: center; padding: 60px 20px; color: var(--text-muted); }
@@ -405,6 +507,19 @@ body {
   flex-wrap: wrap;
   margin-bottom: 14px;
 }
+/* 按试卷浏览：年份 / 省份筛选条 */
+.paper-filters {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 10px 12px;
+  margin-bottom: 12px;
+  background: #f8f9fb;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+.paper-filter-info { font-size: 12px; color: var(--text-faint); margin-left: auto; }
 .paper-toolbar .panel-sub { margin-bottom: 0; }
 .mode-label {
   display: inline-flex;
@@ -535,7 +650,9 @@ body {
 
 @media (max-width: 900px) {
   .layout { flex-direction: column; }
-  .sidebar { width: 100%; position: static; }
+  .sidebar { width: 100%; position: static; max-height: none; overflow: visible; margin: 0; padding: 0; }
+  .facet-list { max-height: 280px; overflow-y: auto; }
+  .paper-filter-info { margin-left: 0; flex-basis: 100%; }
   .topbar-inner { flex-wrap: wrap; height: auto; padding: 10px 20px; gap: 12px; }
   .topnav { order: 3; flex-basis: 100%; overflow-x: auto; }
 }
