@@ -1,0 +1,130 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="description" content="张半仙物理题库：高中物理真题检索、按试卷浏览、在线组卷，支持导入试卷并导出可编辑公式的 Word。">
+  <meta name="theme-color" content="#2f6fed">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%232f6fed'/%3E%3Ctext x='32' y='45' font-size='40' text-anchor='middle' fill='%23ffffff' font-family='Georgia,serif'%3E%E2%88%91%3C/text%3E%3C/svg%3E">
+  <title>张半仙物理题库 · 高中物理</title>
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+  <noscript>
+    <div style="padding:24px;text-align:center;color:#555;font-size:15px">本页面需要启用 JavaScript 才能使用题库功能。</div>
+  </noscript>
+
+  <!-- 顶部导航 -->
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a class="brand" href="javascript:void(0)" id="brandHome">
+        <span class="brand-mark">∑</span>
+        <span class="brand-text">
+          <strong>张半仙物理题库</strong>
+          <small id="brandCount">高中物理 · 0 题</small>
+        </span>
+      </a>
+      <nav class="topnav" id="topNav">
+        <a href="javascript:void(0)" class="active" data-view="home">题目检索</a>
+        <a href="javascript:void(0)" data-view="papers">按试卷浏览</a>
+        <a href="javascript:void(0)" data-view="compose">组卷</a>
+        <a href="javascript:void(0)" data-view="notes">说明</a>
+      </nav>
+      <div class="topbar-actions">
+        <button class="btn primary" id="btnImport">📥 导入试卷</button>
+      </div>
+    </div>
+  </header>
+
+  <!-- 布局 -->
+  <div class="layout">
+    <!-- 侧边栏：目录 -->
+    <aside class="sidebar">
+      <div class="sidebar-nav panel" id="sidebarNav"></div>
+    </aside>
+
+    <!-- 主内容 -->
+    <main class="main">
+      <!-- 搜索框（主内容区顶部，参考网站把搜索放在这里） -->
+      <div class="search-box">
+        <span class="search-icon">🔍</span>
+        <input type="text" id="searchInput" placeholder="如：牛顿运动定律、光学">
+      </div>
+
+      <!-- 结果计数 + 命中提示 -->
+      <div class="result-bar" id="resultBar"></div>
+
+      <!-- 题目列表 -->
+      <div id="questionList"></div>
+
+      <!-- 动态内容（详情/组卷/试卷浏览/说明等） -->
+      <div id="mainContent"></div>
+    </main>
+  </div>
+
+  <!-- 导入对话框 -->
+  <div class="overlay" id="importOverlay">
+    <div class="modal">
+      <div class="modal-head">
+        <h3>导入试卷</h3>
+        <button class="modal-close" id="btnCloseImport">&times;</button>
+      </div>
+      <div class="drop-zone" id="dropZone">
+        <div class="dz-icon">📄</div>
+        <div>点击选择或拖拽文件到此处</div>
+        <div style="font-size:12px;color:#adb5bd;margin-top:6px">
+          支持 <b>.json</b>（含图片的题库文件）<b>.markdown</b>（纯文本）<b>.docx</b>（Word）<b>.pdf</b>（PDF）<br>
+          .json 由本地脚本 <code>import_docx.py</code> 从 Word 试卷生成，能完整识别图片与公式
+        </div>
+        <input type="file" id="fileInput" accept=".json,.markdown,.md,.docx,.pdf" style="display:none">
+      </div>
+      <div class="import-status" id="importStatus"></div>
+      <div class="import-preview" id="importPreview"></div>
+      <div class="modal-actions">
+        <button class="btn primary" id="btnConfirmImport" style="display:none">确认入库</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 依赖库（本地化，无需联网） -->
+  <script src="lib/jszip.min.js"></script>
+  <script src="lib/docx.umd.js"></script>
+  <script src="lib/pdf.min.js"></script>
+
+  <!-- 公式渲染（KaTeX，本地化） -->
+  <link rel="stylesheet" href="lib/katex.min.css">
+  <script src="lib/katex.min.js"></script>
+  <script src="lib/mhchem.min.js"></script>
+  <script src="lib/auto-render.min.js"></script>
+  <!-- MathML -> OMML：Word 导出时把 $...$ 转成 Word 原生可编辑公式 -->
+  <script src="lib/mathml2omml.js"></script>
+
+  <!-- 应用脚本 -->
+  <script src="js/knowledge.js"></script>
+  <script src="js/store.js"></script>
+  <script src="js/parser.js"></script>
+  <script src="js/word.js"></script>
+  <!-- 2026 年各地真题数据在 data/2026-banks.js，启动时由 js/app.js 动态加载（仅内存，不占浏览器存储配额） -->
+  <script src="js/app.js"></script>
+
+  <script>
+    // 配置 pdf.js worker（本地化）
+    if (window.pdfjsLib) {
+      window.pdfjsLib.GlobalWorkerOptions.workerSrc = 'lib/pdf.worker.min.js';
+    }
+
+    // 拖拽上传
+    const dropZone = document.getElementById('dropZone');
+    const fileInput = document.getElementById('fileInput');
+    dropZone.addEventListener('click', () => fileInput.click());
+    dropZone.addEventListener('dragover', (e) => { e.preventDefault(); dropZone.classList.add('dragover'); });
+    dropZone.addEventListener('dragleave', () => dropZone.classList.remove('dragover'));
+    dropZone.addEventListener('drop', (e) => {
+      e.preventDefault();
+      dropZone.classList.remove('dragover');
+      if (e.dataTransfer.files.length) App.handleImport(e.dataTransfer.files[0]);
+    });
+    document.getElementById('brandHome').addEventListener('click', () => App.navigate('home'));
+  </script>
+</body>
+</html>
