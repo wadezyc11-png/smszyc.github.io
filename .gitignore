@@ -1,0 +1,25 @@
+# 物理题库/ 是 GitHub Pages 发布目录，只应包含网页运行期文件：
+#   index.html  css/  js/  lib/  data/  README.md  .nojekyll
+# 下面的规则只是防护：避免本地调试残留或源文件误入仓库。
+
+# 本地工具 / 测试残留
+.workbuddy/
+.verify_profile_*/
+.edge_time*/
+.edge_tmp/
+.svg_cache/
+bank_svg_*/
+__pycache__/
+*.pyc
+*.pyo
+*.log
+
+# 源文件（应放在 ../物理题库-源文件/，不发布）
+*.bank.json
+*.docx
+*.svg_cache/
+
+# 系统垃圾文件
+Thumbs.db
+Desktop.ini
+.DS_Store

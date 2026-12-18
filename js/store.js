@@ -23,7 +23,7 @@ const DB = {
   DB_NAME: 'physics_question_bank',
   DB_VERSION: 1,
   STORE_NAME: 'kv',
-  _data: { questions: [], seq: 0, papers: [], mistakeFlags: {} },
+  _data: { questions: [], seq: 0, papers: [], mistakeFlags: {}, mistakeTags: {} },
   _db: null,
   _initPromise: null,
 
@@ -71,6 +71,8 @@ const DB = {
       papers: Array.isArray(d.papers) ? d.papers : [],
       mistakeFlags: (d.mistakeFlags && typeof d.mistakeFlags === 'object' && !Array.isArray(d.mistakeFlags))
         ? d.mistakeFlags : {},
+      mistakeTags: (d.mistakeTags && typeof d.mistakeTags === 'object' && !Array.isArray(d.mistakeTags))
+        ? d.mistakeTags : {},
     };
   },
 

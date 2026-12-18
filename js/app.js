@@ -73,7 +73,7 @@ const App = {
     paperFilter: { year: '', region: '' }, // 按试卷浏览的年份 / 省份检索条件（空字符串=全部）
     composeDraft: { title: '物理测试卷', subtitle: '', mode: 'both' }, // 组卷表单草稿（重绘/再次组卷时保留）
     expandedRecords: new Set(), // 组卷记录中展开查看题目的记录 id
-    seedQuestions: [],       // 内置试卷题目（来自 data/2026-banks.js，仅内存，不写入浏览器存储）
+    seedQuestions: [],       // 内置试卷题目（来自 data/2026-manifest.js + 分卷 data/2026-banks-N.js，仅内存，不写入浏览器存储）
     seedSources: new Set(),
   },
 
@@ -95,7 +95,7 @@ const App = {
   },
 
   /**
-   * 载入随项目打包的内置试卷（data/2026-banks.js）。
+   * 载入随项目打包的内置试卷（data/2026-manifest.js 声明的分卷 data/2026-banks-N.js）。
    * 内置题目只保存在内存中，不写入 IndexedDB / localStorage，避免浏览器存储配额不足。
    */
   async initSeedQuestions() {
@@ -120,13 +120,22 @@ const App = {
 
   loadSeedBanks() {
     if (Array.isArray(window.BANK_SEEDS)) return Promise.resolve(window.BANK_SEEDS);
-    return new Promise((resolve, reject) => {
+    const loadScript = (src) => new Promise((resolve, reject) => {
       const script = document.createElement('script');
-      script.src = 'data/2026-banks.js';
-      script.onload = () => resolve(Array.isArray(window.BANK_SEEDS) ? window.BANK_SEEDS : []);
-      script.onerror = () => reject(new Error('题库数据文件 data/2026-banks.js 加载失败'));
+      script.src = src;
+      script.onload = () => resolve();
+      script.onerror = () => reject(new Error('题库数据文件 ' + src + ' 加载失败'));
       document.body.appendChild(script);
     });
+    return (async () => {
+      // 先加载清单 data/2026-manifest.js：其中的 BANK_SEED_CHUNKS 列出按大小切好的数据分卷
+      // （每卷 < 25MB，便于 GitHub 网页上传）；旧版单文件 data/2026-banks.js 作为回退。
+      try { await loadScript('data/2026-manifest.js'); } catch (e) { /* 清单缺失时回退单文件 */ }
+      let chunks = Array.isArray(window.BANK_SEED_CHUNKS) ? window.BANK_SEED_CHUNKS.filter(Boolean) : [];
+      if (!chunks.length) chunks = ['data/2026-banks.js'];
+      for (const src of chunks) await loadScript(src);
+      return Array.isArray(window.BANK_SEEDS) ? window.BANK_SEEDS : [];
+    })();
   },
 
   /** 用「来源 + 题目序号」生成稳定的题目 ID（刷新/重开后保持不变，便于保存易错题标记） */
