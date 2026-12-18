@@ -312,7 +312,9 @@ function buildRuns(text, images, docxNs, textOpts) {
 
 /**
  * 导出试卷为 .docx
- * @param {object} paper 试卷对象 { title, questions }
+ * @param {object} paper 试卷对象 { title, subtitle, questions, mode }
+ *   mode: 'questions' = 仅试题；'answers' = 仅答案（含解析）；'both' = 试题 + 答案（每题后附答案与解析）
+ *   兼容旧字段 includeAnswer：false 等价于 'questions'，true 等价于 'both'
  * @returns {Promise<Blob>}
  */
 async function exportPaperDocx(paper) {
@@ -323,6 +325,10 @@ async function exportPaperDocx(paper) {
   const { Document, Packer, Paragraph, TextRun, HeadingLevel, AlignmentType } = docx;
 
   const children = [];
+  const mode = (paper.mode === 'questions' || paper.mode === 'answers' || paper.mode === 'both')
+    ? paper.mode
+    : (paper.includeAnswer === false ? 'questions' : 'both');
+  const questions = paper.questions || [];
 
   // 统一版式：正文一律「左对齐」+ 固定 1.5 倍行距 + 统一段间距 + 中文宋体/西文 Times New Roman。
   // 关键：中文 Word 默认「两端对齐」，行内若含 OMML 公式对象，Word 会把剩余宽度摊到各汉字之间，
@@ -349,9 +355,9 @@ async function exportPaperDocx(paper) {
     }));
   }
 
-  // 题目
-  paper.questions.forEach((q, idx) => {
-    // 题目编号 + 题型 + 题干（题干含图片占位符）
+  /** 题目段落：题号 + 题型 + 题干 + 选项（含图片/公式） */
+  const stemParagraphs = (q, idx) => {
+    const out = [];
     const stemRuns = [];
     stemRuns.push(new TextRun({ text: `${idx + 1}. `, ...TEXT_BOLD }));
     if (q.type && q.type !== '解答题' && q.type !== '计算题') {
@@ -360,7 +366,7 @@ async function exportPaperDocx(paper) {
     // 题干拆成文字+图片+公式 runs
     stemRuns.push(...buildRuns(q.stem, q.images, docx, TEXT_BODY));
 
-    children.push(new Paragraph({
+    out.push(new Paragraph({
       children: stemRuns,
       alignment: AlignmentType.LEFT,
       spacing: { before: 240, after: 80, line: LINE }
@@ -368,7 +374,7 @@ async function exportPaperDocx(paper) {
 
     // 选项（含图片）
     (q.options || []).forEach(opt => {
-      children.push(new Paragraph({
+      out.push(new Paragraph({
         children: [
           new TextRun({ text: '    ', ...TEXT_BODY }),
           ...buildRuns(opt, q.images, docx, TEXT_BODY),
@@ -377,29 +383,46 @@ async function exportPaperDocx(paper) {
         spacing: { after: 40, line: LINE }
       }));
     });
+    return out;
+  };
 
-    // 答案和解析（可选，默认带答案的解析版）
-    if (paper.includeAnswer !== false) {
-      children.push(new Paragraph({
+  /** 答案 / 解析段落；numbered=true 用于「仅答案」卷（带题号），false 用于试题+答案（紧跟题目） */
+  const answerParagraphs = (q, idx, numbered) => {
+    const out = [];
+    const ansRuns = [];
+    if (numbered) ansRuns.push(new TextRun({ text: `${idx + 1}. `, ...TEXT_BOLD }));
+    ansRuns.push(new TextRun({ text: '答案：', ...TEXT_BOLD }));
+    ansRuns.push(...buildRuns(q.answer || '（略）', q.images, docx, TEXT_BODY));
+    out.push(new Paragraph({
+      children: ansRuns,
+      alignment: AlignmentType.LEFT,
+      spacing: numbered ? { before: 240, after: 60, line: LINE } : { before: 120, after: 60, line: LINE }
+    }));
+    if (q.analysis) {
+      out.push(new Paragraph({
         children: [
-          new TextRun({ text: '答案：', ...TEXT_BOLD }),
-          ...buildRuns(q.answer || '（略）', q.images, docx, TEXT_BODY),
+          ...(numbered ? [new TextRun({ text: '    ', ...TEXT_BODY })] : []),
+          new TextRun({ text: '解析：', ...TEXT_BOLD }),
+          ...buildRuns(q.analysis, q.images, docx, TEXT_BODY),
         ],
         alignment: AlignmentType.LEFT,
-        spacing: { before: 120, after: 60, line: LINE }
+        spacing: { after: numbered ? 120 : 160, line: LINE }
       }));
-      if (q.analysis) {
-        children.push(new Paragraph({
-          children: [
-            new TextRun({ text: '解析：', ...TEXT_BOLD }),
-            ...buildRuns(q.analysis, q.images, docx, TEXT_BODY),
-          ],
-          alignment: AlignmentType.LEFT,
-          spacing: { after: 160, line: LINE }
-        }));
-      }
     }
-  });
+    return out;
+  };
+
+  if (mode === 'answers') {
+    // 仅答案（含解析）：不输出题干与选项
+    questions.forEach((q, idx) => {
+      children.push(...answerParagraphs(q, idx, true));
+    });
+  } else {
+    questions.forEach((q, idx) => {
+      children.push(...stemParagraphs(q, idx));
+      if (mode === 'both') children.push(...answerParagraphs(q, idx, false));
+    });
+  }
 
   const doc = new Document({
     sections: [{

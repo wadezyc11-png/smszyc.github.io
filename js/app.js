@@ -64,6 +64,9 @@ const App = {
     currentPaperId: null,
     paperKey: null,          // 当前打开的试卷分组键（按试卷浏览 → 试卷页）
     detailFromPaper: null,   // 从试卷页进入答案解析时的返回目标试卷
+    paperExportMode: 'both', // 按试卷浏览导出内容：questions=仅试题 / answers=仅答案 / both=试题+答案
+    composeDraft: { title: '物理测试卷', subtitle: '', mode: 'both' }, // 组卷表单草稿（重绘/再次组卷时保留）
+    expandedRecords: new Set(), // 组卷记录中展开查看题目的记录 id
     seedQuestions: [],       // 内置试卷题目（来自 data/2026-banks.js，仅内存，不写入浏览器存储）
     seedSources: new Set(),
   },
@@ -547,6 +550,58 @@ const App = {
     return [q.series || '', q.year ? q.year + ' 年' : '', q.region || ''].filter(Boolean).join(' · ');
   },
 
+  /** 导出内容形式的中文名 */
+  exportModeLabel(mode) {
+    return { questions: '仅试题', answers: '仅答案', both: '试题+答案' }[mode] || '试题+答案';
+  },
+
+  /** 导出文件名后缀：试题卷不加后缀，答案/结合卷加后缀避免覆盖 */
+  exportFileSuffix(mode) {
+    return { questions: '', answers: '_答案', both: '_试题+答案' }[mode] || '';
+  },
+
+  /** 生成安全的导出文件名（去掉 Windows 文件名非法字符） */
+  exportFilename(title, mode) {
+    const base = String(title || '物理试卷')
+      .replace(/[\\/:*?"<>|]/g, '_')
+      .replace(/\s+/g, ' ')
+      .trim() || '物理试卷';
+    return base + this.exportFileSuffix(mode) + '.docx';
+  },
+
+  /** 导出内容下拉框（按试卷浏览 / 组卷页共用） */
+  exportModeSelectHtml(id, current) {
+    const opts = [['both', '试题 + 答案'], ['questions', '仅试题'], ['answers', '仅答案']];
+    return `<select id="${id}" class="mode-select" title="选择导出的内容">${opts.map(([v, label]) =>
+      `<option value="${v}"${current === v ? ' selected' : ''}>${label}</option>`).join('')}</select>`;
+  },
+
+  /** 题干纯文本摘要（用于组卷记录，不含图片数据、去掉公式定界符避免被再次渲染） */
+  plainPreview(text, max) {
+    let t = String(text == null ? '' : text)
+      .replace(/\[\[IMG:\d+\]\]/g, '[图]')
+      .replace(/\$\$/g, '')
+      .replace(/\$/g, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    const n = max || 60;
+    return t.length > n ? t.slice(0, n) + '…' : t;
+  },
+
+  /** 时间格式化：2026-12-18 11:05 */
+  formatTime(iso) {
+    const d = new Date(iso);
+    if (isNaN(d.getTime())) return '';
+    const p = n => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+  },
+
+  /** 组卷记录的导出形式（兼容旧记录的 includeAnswer 字段） */
+  recordMode(rec) {
+    if (rec.mode === 'questions' || rec.mode === 'answers' || rec.mode === 'both') return rec.mode;
+    return rec.includeAnswer === false ? 'questions' : 'both';
+  },
+
   renderPapers(main) {
     const papers = {};
     this.getAll().forEach(q => {
@@ -579,7 +634,10 @@ const App = {
     main.innerHTML = `<div class="panel-page">
       <a class="back-link" data-action="back">← 返回检索</a>
       <h2>按试卷浏览</h2>
-      <p class="panel-sub">共 ${list.length} 份试卷 · 按年份倒序 · 点击试卷查看具体试题</p>
+      <div class="paper-toolbar">
+        <p class="panel-sub">共 ${list.length} 份试卷 · 按年份倒序 · 点击试卷查看具体试题，或直接一键导出整卷</p>
+        <label class="mode-label">导出内容：${this.exportModeSelectHtml('paperExportMode', this.state.paperExportMode)}</label>
+      </div>
       <div class="paper-list">
         ${list.map(p => `
           <div class="paper-item" data-action="paper" data-id="${escapeAttr(p.key)}">
@@ -587,7 +645,10 @@ const App = {
               <div class="paper-title">${escapeHtml(p.title)}</div>
               <div class="paper-meta">${escapeHtml(p.meta ? p.meta + ' · ' : '')}${p.questions.length} 题</div>
             </div>
-            <span class="paper-arrow">查看试题 →</span>
+            <div class="paper-item-actions">
+              <span class="paper-arrow">查看试题 →</span>
+              <button type="button" class="btn sm" data-action="paper-export" data-id="${escapeAttr(p.key)}">导出试卷</button>
+            </div>
           </div>
         `).join('')}
       </div>
@@ -609,8 +670,14 @@ const App = {
     main.innerHTML = `<div class="panel-page paper-page">
       <a class="back-link" data-action="backPapers">← 返回试卷列表</a>
       <div class="paper-head">
-        <h2>${escapeHtml(first.source || key)}</h2>
-        <p class="panel-sub">${meta ? escapeHtml(meta) + ' · ' : ''}共 ${questions.length} 题</p>
+        <div>
+          <h2>${escapeHtml(first.source || key)}</h2>
+          <p class="panel-sub">${meta ? escapeHtml(meta) + ' · ' : ''}共 ${questions.length} 题</p>
+        </div>
+        <div class="paper-head-actions">
+          <label class="mode-label">导出内容：${this.exportModeSelectHtml('paperExportMode', this.state.paperExportMode)}</label>
+          <button type="button" class="btn primary" data-action="paper-export" data-id="${escapeAttr(key)}">一键导出本卷（.docx）</button>
+        </div>
       </div>
       <div class="paper-questions">
         ${questions.map((q, i) => this.questionCardHtml(q, i)).join('')}
@@ -632,7 +699,9 @@ const App = {
         <p>主专题按人教版新教材（必修1/2/3 + 选择性必修1/2/3）章节目录归纳，覆盖高中物理全部知识板块。</p>
 
         <h3>组卷与导出</h3>
-        <p>在题目检索中「加入组卷」，可在「组卷」页排序并导出为 Word（.docx）。</p>
+        <p>在题目检索中「加入组卷」，可在「组卷」页排序并导出为 Word（.docx），支持三种导出形式：<b>仅试题</b>、<b>仅答案</b>、<b>试题 + 答案</b>。</p>
+        <p>每次导出后组卷题目会自动清空，同时生成一条组卷记录并保留在「组卷」页下方；可查看题目清单、再次载入组卷或删除记录。</p>
+        <p>在「按试卷浏览」中，每份试卷除查看试题外，还可选择导出形式后一键导出整卷。</p>
 
         <h3>致谢</h3>
         <p>框架参考深中高考数学题库（深圳中学张铎老师创意、罗承成老师搭建）完成。</p>
@@ -681,21 +750,19 @@ const App = {
     const selectedIds = Array.from(this.state.selected);
     const all = this.getAll();
     const selQs = selectedIds.map(id => all.find(q => q.id === id)).filter(Boolean);
+    const draft = this.state.composeDraft || (this.state.composeDraft = { title: '物理测试卷', subtitle: '', mode: 'both' });
 
-    if (selQs.length === 0) {
-      main.innerHTML = `<div class="assemble-page"><a class="back-link" data-action="back">← 返回检索</a>
-        <div class="empty-state"><div class="empty-icon">🧩</div><p>组卷清单是空的</p><p class="empty-hint">在「题目检索」中点击「加入组卷」，选中的题目会出现在这里</p></div></div>`;
-      return;
-    }
-
-    main.innerHTML = `
-      <div class="assemble-page">
-        <a class="back-link" data-action="back">← 返回检索</a>
-        <h2>组卷（共 ${selQs.length} 题）</h2>
-        <div class="paper-form">
-          <label>试卷标题：<input type="text" id="paperTitle" value="物理测试卷"></label>
-          <label>副标题：<input type="text" id="paperSubtitle" placeholder="（可选）考试时间、分值等"></label>
-          <label class="check"><input type="checkbox" id="paperIncludeAnswer" checked> 导出时包含答案与解析</label>
+    const listHtml = selQs.length === 0
+      ? `<div class="empty-state compose-empty"><div class="empty-icon">🧩</div><p>组卷清单是空的</p><p class="empty-hint">在「题目检索」中点击「加入组卷」，选中的题目会出现在这里；也可以从下方组卷记录里「再次组卷」</p></div>`
+      : `<div class="paper-form">
+          <label>试卷标题：<input type="text" id="paperTitle" value="${escapeAttr(draft.title || '')}" placeholder="物理测试卷"></label>
+          <label>副标题：<input type="text" id="paperSubtitle" value="${escapeAttr(draft.subtitle || '')}" placeholder="（可选）考试时间、分值等"></label>
+          <label class="mode-label">导出内容：${this.exportModeSelectHtml('composeExportMode', draft.mode || 'both')}</label>
+          <div class="assemble-actions">
+            <button class="btn primary" id="btnExportDocx">导出 Word（.docx）</button>
+            <button class="btn danger" id="btnClearSelected">清空组卷</button>
+          </div>
+          <p class="assemble-note">导出后会自动清空组卷题目，并生成一条组卷记录（可在下方「组卷记录」中查询）。</p>
         </div>
         <div class="assemble-list">
           ${selQs.map((q, i) => `
@@ -713,14 +780,78 @@ const App = {
               </div>
             </div>
           `).join('')}
-        </div>
-        <div class="assemble-actions">
-          <button class="btn primary" id="btnExportDocx">导出 Word（.docx）</button>
-          <button class="btn danger" id="btnClearSelected">清空组卷</button>
-        </div>
+        </div>`;
+
+    main.innerHTML = `
+      <div class="assemble-page">
+        <a class="back-link" data-action="back">← 返回检索</a>
+        <h2>组卷${selQs.length ? `（共 ${selQs.length} 题）` : ''}</h2>
+        ${listHtml}
+        ${this.renderRecordsHtml()}
       </div>
     `;
     this.renderMath(main);
+  },
+
+  /** 组卷导出记录（保存在 DB.papers；只存文字摘要与题目 ID，不存图片数据） */
+  renderRecordsHtml() {
+    const records = (DB.getPapers() || []).slice().sort((a, b) => {
+      const ta = Date.parse(a.createdAt) || 0;
+      const tb = Date.parse(b.createdAt) || 0;
+      if (tb !== ta) return tb - ta;
+      return String(b.id || '').localeCompare(String(a.id || ''));
+    });
+    if (!records.length) {
+      return `<div class="records-section">
+        <h3 class="records-title">组卷记录</h3>
+        <p class="records-empty">暂无组卷记录。每次在组卷页导出 Word 后，这里会保留标题、时间、题量与导出形式。</p>
+      </div>`;
+    }
+    const all = this.getAll();
+    const items = records.map(rec => {
+      const mode = this.recordMode(rec);
+      const expanded = this.state.expandedRecords && this.state.expandedRecords.has(rec.id);
+      // 题目摘要：优先用记录里保存的快照；旧版记录用当前题库回查
+      const qs = Array.isArray(rec.questions) && rec.questions.length
+        ? rec.questions
+        : (rec.questionIds || []).map(qid => {
+            const q = all.find(x => x.id === qid);
+            return q
+              ? { id: q.id, type: q.type, source: q.source || '', stem: q.stem }
+              : { id: qid, type: '', source: '', stem: '（题目已不在题库中）' };
+          });
+      const count = rec.questionCount || qs.length;
+      const detail = expanded ? `<div class="record-detail">
+          ${qs.map((q, i) => `<div class="record-q">
+            <span class="record-q-no">${i + 1}.</span>
+            ${q.type ? `<span class="q-type ${escapeAttr(q.type)}">${this.typeBadge(q.type)}${escapeHtml(q.type)}</span>` : ''}
+            ${q.source ? `<span class="record-q-src">${escapeHtml(q.source)}</span>` : ''}
+            <span class="record-q-stem">${escapeHtml(this.plainPreview(q.stem, 80))}</span>
+          </div>`).join('')}
+        </div>` : '';
+      return `<div class="record-item" data-record-id="${escapeAttr(rec.id)}">
+        <div class="record-head">
+          <div class="record-main">
+            <div class="record-title">${escapeHtml(rec.title || '未命名试卷')}
+              <span class="tag mode">${this.exportModeLabel(mode)}</span>
+              <span class="tag">共 ${count} 题</span>
+            </div>
+            <div class="record-meta">${escapeHtml(this.formatTime(rec.createdAt))}${rec.subtitle ? ' · ' + escapeHtml(rec.subtitle) : ''}</div>
+          </div>
+          <div class="record-actions">
+            <a class="btn-link" data-action="record-toggle" data-id="${escapeAttr(rec.id)}">${expanded ? '收起题目' : '查看题目'}</a>
+            <a class="btn-link" data-action="record-reload" data-id="${escapeAttr(rec.id)}">再次组卷</a>
+            <a class="btn-link danger" data-action="record-delete" data-id="${escapeAttr(rec.id)}">删除</a>
+          </div>
+        </div>
+        ${detail}
+      </div>`;
+    }).join('');
+    return `<div class="records-section">
+      <h3 class="records-title">组卷记录（${records.length}）</h3>
+      <p class="records-hint">保留每次组卷导出的标题、时间、题量与导出形式；「查看题目」可查询题目清单，「再次组卷」可把这份清单重新载入组卷。</p>
+      <div class="record-list">${items}</div>
+    </div>`;
   },
 
   /** ============ 导入 ============ */
@@ -857,10 +988,15 @@ const App = {
   },
 
   /** ============ 导出 ============ */
+  /** 组卷导出：支持 仅试题 / 仅答案 / 试题+答案；导出后自动清空组卷并生成组卷记录 */
   async exportPaper() {
-    const title = document.getElementById('paperTitle').value || '物理试卷';
-    const subtitle = document.getElementById('paperSubtitle').value;
-    const includeAnswer = document.getElementById('paperIncludeAnswer').checked;
+    const titleEl = document.getElementById('paperTitle');
+    const subtitleEl = document.getElementById('paperSubtitle');
+    const modeEl = document.getElementById('composeExportMode');
+    const draft = this.state.composeDraft || {};
+    const title = (titleEl ? titleEl.value : draft.title || '').trim() || '物理试卷';
+    const subtitle = (subtitleEl ? subtitleEl.value : draft.subtitle || '').trim();
+    const mode = modeEl ? modeEl.value : (draft.mode || 'both');
     const selectedIds = Array.from(this.state.selected);
     const all = this.getAll();
     const questions = selectedIds.map(id => all.find(q => q.id === id)).filter(Boolean);
@@ -870,12 +1006,63 @@ const App = {
       return;
     }
 
-    const paper = { title, subtitle, questions, includeAnswer };
+    const filename = this.exportFilename(title, mode);
+    let blob;
     try {
-      const blob = await exportPaperDocx(paper);
-      const filename = title + '.docx';
+      blob = await exportPaperDocx({ title, subtitle, questions, mode });
+    } catch (err) {
+      alert('导出失败：' + (err.message || err));
+      return;
+    }
+    this.downloadBlob(blob, filename);
+
+    // 生成组卷记录（只保存文字摘要与题目 ID，不保存图片 base64，避免占用存储配额）
+    const record = {
+      kind: 'compose',
+      title,
+      subtitle,
+      mode,
+      questionIds: questions.map(q => q.id),
+      questionCount: questions.length,
+      questions: questions.map(q => ({
+        id: q.id,
+        type: q.type || '',
+        source: q.source || '',
+        stem: this.plainPreview(q.stem, 120),
+      })),
+    };
+    let recordErr = null;
+    try {
+      await DB.addPaper(record);
+    } catch (err) {
+      recordErr = err;
+    }
+
+    // 导出后自动清空组卷题目，并重置组卷表单
+    this.state.selected.clear();
+    this.state.composeDraft = { title: '物理测试卷', subtitle: '', mode: 'both' };
+    this.navigate('compose');
+
+    let msg = '试卷已导出：' + filename + '\n组卷题目已自动清空';
+    if (recordErr) msg += '\n但组卷记录保存失败：' + (recordErr.message || recordErr);
+    else msg += '，并已生成组卷记录。';
+    alert(msg);
+  },
+
+  /** 按试卷浏览 → 一键导出整卷（按当前选择的导出内容形式） */
+  async exportPaperGroup(key) {
+    const questions = this.getAll().filter(q => this.paperKey(q) === key);
+    if (!questions.length) {
+      alert('未找到该试卷的题目');
+      return;
+    }
+    const title = questions[0].source || key || '物理试卷';
+    const subtitle = this.paperMeta(questions);
+    const mode = this.state.paperExportMode || 'both';
+    const filename = this.exportFilename(title, mode);
+    try {
+      const blob = await exportPaperDocx({ title, subtitle, questions, mode });
       this.downloadBlob(blob, filename);
-      await DB.addPaper({ title, subtitle, questionIds: selectedIds, includeAnswer });
       alert('试卷已导出：' + filename);
     } catch (err) {
       alert('导出失败：' + (err.message || err));
@@ -946,6 +1133,45 @@ const App = {
     this.navigate('compose');
   },
 
+  /** ============ 组卷记录操作 ============ */
+  toggleRecord(id) {
+    if (!this.state.expandedRecords) this.state.expandedRecords = new Set();
+    if (this.state.expandedRecords.has(id)) this.state.expandedRecords.delete(id);
+    else this.state.expandedRecords.add(id);
+    this.renderAssemble(document.getElementById('mainContent'));
+  },
+
+  /** 把某条组卷记录中的题目重新载入组卷，并恢复标题/副标题/导出形式 */
+  reloadRecord(id) {
+    const rec = (DB.getPapers() || []).find(p => p.id === id);
+    if (!rec) return;
+    const ids = Array.isArray(rec.questionIds) ? rec.questionIds : [];
+    const all = this.getAll();
+    const exist = ids.filter(qid => all.some(q => q.id === qid));
+    this.state.selected = new Set(exist);
+    this.state.composeDraft = {
+      title: rec.title || '物理测试卷',
+      subtitle: rec.subtitle || '',
+      mode: this.recordMode(rec),
+    };
+    this.navigate('compose');
+    if (ids.length && exist.length < ids.length) {
+      alert(`已载入 ${exist.length} 题（有 ${ids.length - exist.length} 题已不在题库中）`);
+    }
+  },
+
+  async deleteRecord(id) {
+    if (!confirm('确定删除这条组卷记录吗？')) return;
+    try {
+      await DB.deletePaper(id);
+    } catch (err) {
+      alert('删除失败：' + (err && err.message || err));
+      return;
+    }
+    if (this.state.expandedRecords) this.state.expandedRecords.delete(id);
+    this.renderAssemble(document.getElementById('mainContent'));
+  },
+
   /** ============ 事件绑定 ============ */
   bindEvents() {
     // 顶部导航
@@ -1010,11 +1236,15 @@ const App = {
 
       switch (action) {
         case 'paper': this.navigate('paper', id); break;
+        case 'paper-export': this.exportPaperGroup(id); break;
         case 'backPapers': this.navigate('papers'); break;
         case 'detail': this.navigate('detail', id); break;
         case 'toggle': this.toggleSelect(id); break;
         case 'mistake': this.toggleMistake(id); break;
         case 'untoggle': this.removeSelect(id); break;
+        case 'record-toggle': this.toggleRecord(id); break;
+        case 'record-reload': this.reloadRecord(id); break;
+        case 'record-delete': this.deleteRecord(id); break;
         case 'back':
           if (this.state.detailFromPaper) {
             const paperKey = this.state.detailFromPaper;
@@ -1026,6 +1256,30 @@ const App = {
           break;
         case 'up': this.moveQuestion(id, -1); break;
         case 'down': this.moveQuestion(id, 1); break;
+      }
+    });
+
+    // 主内容区：导出形式下拉 / 组卷表单草稿（重绘后保持输入内容）
+    const mainContent = document.getElementById('mainContent');
+    mainContent.addEventListener('change', (e) => {
+      const t = e.target;
+      if (t.id === 'paperExportMode') {
+        this.state.paperExportMode = t.value;
+      } else if (t.id === 'composeExportMode') {
+        if (!this.state.composeDraft) this.state.composeDraft = { title: '物理测试卷', subtitle: '', mode: 'both' };
+        this.state.composeDraft.mode = t.value;
+      } else if (t.id === 'paperTitle' || t.id === 'paperSubtitle') {
+        if (!this.state.composeDraft) this.state.composeDraft = { title: '物理测试卷', subtitle: '', mode: 'both' };
+        if (t.id === 'paperTitle') this.state.composeDraft.title = t.value;
+        else this.state.composeDraft.subtitle = t.value;
+      }
+    });
+    mainContent.addEventListener('input', (e) => {
+      const t = e.target;
+      if (t.id === 'paperTitle' || t.id === 'paperSubtitle') {
+        if (!this.state.composeDraft) this.state.composeDraft = { title: '物理测试卷', subtitle: '', mode: 'both' };
+        if (t.id === 'paperTitle') this.state.composeDraft.title = t.value;
+        else this.state.composeDraft.subtitle = t.value;
       }
     });
 

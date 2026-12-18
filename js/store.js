@@ -166,26 +166,39 @@ const DB = {
     return created;
   },
 
-  /** 获取试卷列表 */
+  /** 获取试卷列表（组卷导出记录，按导出时间追加） */
   getPapers() {
     return this._data.papers;
   },
 
-  /** 保存试卷 */
+  /** 保存试卷 / 组卷导出记录 */
   async addPaper(p) {
     const data = this._data;
-    p.id = p.id || ('P' + Date.now());
+    p.id = p.id || ('P' + Date.now() + Math.floor(Math.random() * 1000));
     p.createdAt = new Date().toISOString();
     data.papers.push(p);
-    await this.save(data);
+    try {
+      await this.save(data);
+    } catch (err) {
+      // 持久化失败则回滚内存状态，避免记录“假保存”
+      const i = data.papers.lastIndexOf(p);
+      if (i >= 0) data.papers.splice(i, 1);
+      throw err;
+    }
     return p;
   },
 
-  /** 删除试卷 */
+  /** 删除试卷 / 组卷导出记录 */
   async deletePaper(id) {
     const data = this._data;
+    const prev = data.papers;
     data.papers = data.papers.filter(p => p.id !== id);
-    await this.save(data);
+    try {
+      await this.save(data);
+    } catch (err) {
+      data.papers = prev;
+      throw err;
+    }
   },
 
   /** 清空题目 */
