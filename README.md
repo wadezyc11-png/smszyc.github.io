@@ -1,4 +1,4 @@
-# 张半仙物理题库 · 使用说明与 GitHub Pages 发布指南
+# 中国大陆物理高考题库 · 使用说明与 GitHub Pages 发布指南
 
 面向**高中物理**的**纯静态**题库网站：无需后端、无需构建、所有依赖（JSZip / docx / pdf.js / KaTeX / mhchem）均已本地化。
 
@@ -52,7 +52,7 @@ git init -b main
 git config user.name "你的名字"
 git config user.email "你的邮箱"
 git add -A
-git commit -m "发布张半仙物理题库"
+git commit -m "发布中国大陆物理高考题库"
 git remote add origin https://github.com/<用户名>/physics-bank.git
 git push -u origin main
 ```
@@ -85,7 +85,7 @@ git push -u origin main
 
 ### 顶部导航（4 个栏目）
 
-`∑ 张半仙物理题库 · 高中物理 · N 题` → **题目检索 | 按试卷浏览 | 组卷 | 说明**
+`物 中国大陆物理高考题库 · 高中物理 · N 题` → **题目检索 | 按试卷浏览 | 组卷 | 说明**
 
 ### 左侧侧边栏（目录面板，标题「目录」）
 
