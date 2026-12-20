@@ -56,6 +56,7 @@ const App = {
       type: [],       // 题型
       series: [],     // 卷系
       mistake: [],    // 易错题
+      variant: [],    // 改编题（改编题 / 原题）
       year: [],       // 年份
       region: [],     // 地区
     },
@@ -63,7 +64,7 @@ const App = {
     listLimit: LIST_PAGE_SIZE, // 首页题目列表当前显示数量（点击「加载更多」递增）
     _querySig: null,           // 上次筛选条件/关键词签名（变化时重置分页，状态刷新时保留）
     // 侧边栏 facet 折叠状态
-    facetOpen: { topic: true, type: true, series: false, mistake: false, year: false, region: false },
+    facetOpen: { topic: true, type: true, series: false, mistake: false, variant: false, year: false, region: false },
     questions: [],
     selected: new Set(),     // 组卷选中的题目 id
     currentPaperId: null,
@@ -262,6 +263,15 @@ const App = {
         return false;
       });
     }
+    if (f.variant && f.variant.length) {
+      list = list.filter(q => {
+        const isAdapted = !!q.adapted;
+        // 改编题 / 原题 二选一
+        if (f.variant.includes('改编题') && isAdapted) return true;
+        if (f.variant.includes('原题') && !isAdapted) return true;
+        return false;
+      });
+    }
     if (f.year.length) {
       list = list.filter(q => q.year && f.year.includes(String(q.year)));
     }
@@ -354,6 +364,7 @@ const App = {
       type: this.countFacet(all, q => [q.type].filter(Boolean)),
       series: this.countFacet(all, q => [q.series].filter(Boolean)),
       mistake: this.countFacet(all, q => [q.mistake ? '易错题' : '常规题']),
+      variant: this.countFacet(all, q => [q.adapted ? '改编题' : '原题']),
       year: this.countFacet(all, q => [q.year].filter(Boolean)),
       region: this.countFacet(all, q => [q.region].filter(Boolean)),
     };
@@ -364,6 +375,8 @@ const App = {
       // 卷系/年份/地区只显示题库中实际有题目的选项（深中本地卷始终保留），避免出现大量空目录
       { key: 'series', title: '卷系', options: this.facetOptions(SERIES_LIST, facetData.series, f.series, ['深中本地卷']) },
       { key: 'mistake', title: '易错题', options: MISTAKE_OPTIONS },
+      // 改编题栏目：位于「易错题」下方，区分大模型 / 规则改编生成的变式题与题库原题
+      { key: 'variant', title: '改编题', options: VARIANT_OPTIONS },
       { key: 'year', title: '年份', options: this.facetOptions(this.genYears(), facetData.year, f.year) },
       { key: 'region', title: '地区', options: this.facetOptions(REGION_LIST, facetData.region, f.region) },
     ];
@@ -492,7 +505,7 @@ const App = {
 
     const back = f.year.length ? '<a class="btn-link year-back" data-action="clear-year">← 全部年份</a>' : '';
     const onlyYear = f.year.length === 1 && !this.state.keyword
-      && ['topic', 'type', 'series', 'mistake', 'region'].every(k => !f[k].length);
+      && ['topic', 'type', 'series', 'mistake', 'variant', 'region'].every(k => !f[k].length);
     if (onlyYear) {
       const paperCount = new Set(list.map(q => this.paperKey(q))).size;
       bar.innerHTML = `<div class="hit-info year-bar">${back}<span>${escapeHtml(f.year[0])} 年 · 共 <b>${list.length}</b> 道题目 · ${paperCount} 份试卷</span></div>`;
@@ -520,7 +533,7 @@ const App = {
       listEl.innerHTML = `<div class="empty-state">
         <div class="empty-icon">📭</div>
         <p>${this.getAll().length === 0 ? '题库暂无题目' : '没有符合当前筛选条件的题目'}</p>
-        <p class="empty-hint">${this.getAll().length === 0 ? '点击右上角「导入试卷」按钮，导入 Word 格式试卷，系统将自动识别题目入库' : '可移除某个筛选条件后再试，或换个关键词'}</p>
+        <p class="empty-hint">${this.getAll().length === 0 ? '点击右上角「导入试卷」按钮：.json / .markdown 本地解析，.pdf / .docx 调用视觉大模型识别，预览确认后入库' : '可移除某个筛选条件后再试，或换个关键词'}</p>
       </div>`;
       return;
     }
@@ -574,6 +587,7 @@ const App = {
         ${q.year ? `<span class="tag year">${q.year} 年</span>` : ''}
         ${q.region ? `<span class="tag region">${escapeHtml(q.region)}</span>` : ''}
         ${q.mistake ? '<span class="tag mistake">易错题</span>' : ''}
+        ${q.adapted ? '<span class="tag adapted">改编题</span>' : ''}
       </div>
       <div class="q-stem">${this.renderStem(q)}</div>
       ${q.options && q.options.length ? `<div class="q-options">${q.options.map(o => `<div class="q-opt">${this.renderRich(o, q.images)}</div>`).join('')}</div>` : ''}
@@ -583,6 +597,7 @@ const App = {
         <a class="btn-link" data-action="detail" data-id="${q.id}">答案解析 →</a>
         <a class="btn-link" data-action="toggle" data-id="${q.id}">${selectedCls ? '移出组卷' : '加入组卷'}</a>
         <a class="btn-link" data-action="mistake" data-id="${q.id}">${q.mistake ? '移出易错题' : '加入易错题'}</a>
+        <a class="btn-link adapt-link" data-action="adapt" data-id="${q.id}">进行改编</a>
         <span class="q-id">#${q.id.replace('#', '')}</span>
       </div>
     </div>`;
@@ -870,17 +885,26 @@ const App = {
       <div class="notes-content">
         <h3>关于本系统</h3>
         <p>为中国大陆物理高考题库，面向高中物理。</p>
-        <p>本项目由深圳中学物理组张老师提出创意，用于高考物理真题与深中本地题库的整理、检索与组卷。（后续会增加AI改编题和原创命题的功能）</p>
+        <p>本项目由深圳中学物理组张老师提出创意，用于高考物理真题与深中本地题库的整理、检索、组卷与变式改编。（已加入大模型变式改编功能，后续会增加原创命题的功能）</p>
 
         <h3>题目检索与按年份浏览</h3>
         <p>题库覆盖 2021–2026 年各地高考物理真题。首页先按<b>年份</b>展示（每张卡片显示该年试卷数与题数），点击某年进入该年试题列表；列表每次显示 40 题，底部可点「加载更多」，避免一次渲染过多题目。列表上方「← 全部年份」可返回年份选择。</p>
-        <p>也可直接在搜索框输入关键词跨年份检索（如「牛顿运动定律」「光学」），或在左侧目录按主专题 / 题型 / 卷系 / 易错题 / 年份 / 地区组合筛选。</p>
+        <p>也可直接在搜索框输入关键词跨年份检索（如「牛顿运动定律」「光学」），或在左侧目录按主专题 / 题型 / 卷系 / 易错题 / 改编题 / 年份 / 地区组合筛选。</p>
 
         <h3>知识点体系</h3>
         <p>主专题按人教版新教材（必修1/2/3 + 选择性必修1/2/3）章节目录归纳，覆盖高中物理全部知识板块。</p>
 
         <h3>易错题</h3>
         <p>题目卡片点「加入易错题」即可标记；易错题下方会显示「易错标签」一行，可点击手动多选归因标签：<b>审题问题 / 模型建立 / 临界信息 / 过程把握 / 计算能力 / 假设推理 / 讨论检验</b>，再点一次取消；移出易错题时同时清除该题标签。</p>
+
+        <h3>改编题（变式改编）</h3>
+        <p>每道题卡片「加入易错题」旁有「进行改编」按钮，依据《高中物理试题变式改编的逻辑与操作流程》进行变式改编：围绕原题核心知识与物理模型，从<b>条件变式 / 情境变式 / 过程变式 / 模型变式 / 设问变式 / 表征变式</b>六个维度，采用<b>单变量改变 / 多变量组合 / 条件增加 / 条件删减 / 正向与逆向转换 / 临界条件转换</b>六种策略，按「原题识别与解析 → 核心考查点确定 → 可变因素提取 → 变式方向选择 → 变式题生成 → 独立求解验证 → 关联分析与训练编排」七步流程生成变式题组，并按基础巩固型 / 方法迁移型 / 综合应用型 / 思维拓展型四层梯度编排。</p>
+        <p>改编支持两种方式：<b>大模型改编</b>——在弹窗内选择服务商（内置 DeepSeek、通义千问、智谱 GLM、Kimi、豆包、SiliconFlow、OpenAI 等 OpenAI 兼容接口，也可自定义 Base URL）并填入自己的 API Key，Key 仅保存在本机浏览器，请求由浏览器直接发往所选服务商；<b>本地规则方案</b>——不联网生成原题分析、变式方向与每道变式的设计提纲，也可复制完整改编指令到任意大模型网页端使用。</p>
+        <p>确认满意的变式题点击「加入改编题库」（或「全部加入改编题库」），题目会带「改编题」标签保存在本机题库，可在左侧目录「改编题」中筛选查看（改编题 / 原题），也会归入「按试卷浏览 → 改编题」。</p>
+
+        <h3>导入试卷</h3>
+        <p>「导入试卷」的 <b>.json</b>（含图片的题库文件，由本地脚本 <code>import_docx.py</code> 生成）与 <b>.markdown</b>（纯文本试卷）在浏览器本地解析入库，不需要联网。</p>
+        <p>选择 <b>.pdf</b> 或 <b>.docx</b> 文件时，将调用弹窗内配置的<b>视觉理解大模型 API</b>识别试卷：内置豆包（火山方舟）Seed 1.6 Vision、通义千问 VL、智谱 GLM 视觉、Kimi 视觉、SiliconFlow 视觉、OpenAI GPT-4o 等 OpenAI 兼容接口，也可自定义 Base URL。PDF 逐页渲染为图片送模型识别（最多 40 页，按页分批），DOCX 提取文字与内嵌图片送模型识别；模型返回题干、选项、答案、解析、知识点，并按坐标裁剪 PDF 配图。API Key 仅保存在本机浏览器，识别结果先进入预览，确认后才写入题库。</p>
 
         <h3>组卷与导出</h3>
         <p>在题目检索中「加入组卷」，可在「组卷」页排序并导出为 Word（.docx），支持三种导出形式：<b>仅试题</b>、<b>仅答案</b>、<b>试题 + 答案</b>。</p>
@@ -910,12 +934,16 @@ const App = {
             ${q.year ? `<span class="tag year">${q.year} 年</span>` : ''}
             ${q.region ? `<span class="tag region">${escapeHtml(q.region)}</span>` : ''}
             ${q.mistake ? '<span class="tag mistake">易错题</span>' : ''}
+            ${q.adapted ? '<span class="tag adapted">改编题</span>' : ''}
             <span class="q-id">#${q.id.replace('#', '')}</span>
           </div>
           <div class="q-stem detail-stem">${this.renderStem(q)}</div>
           ${q.options && q.options.length ? `<div class="q-options">${q.options.map(o => `<div class="q-opt">${this.renderRich(o, q.images)}</div>`).join('')}</div>` : ''}
           <div class="q-topics">${topicsHtml}</div>
           ${this.mistakeTagsHtml(q)}
+          <div class="q-actions">
+            <a class="btn-link adapt-link" data-action="adapt" data-id="${q.id}">进行改编</a>
+          </div>
         </div>
         <div class="answer-box">
           <div class="answer-title">答案</div>
@@ -1042,25 +1070,39 @@ const App = {
   /** ============ 导入 ============ */
   openImport() {
     document.getElementById('importOverlay').style.display = 'flex';
+    if (window.Importer) window.Importer.open();
   },
 
   closeImport() {
+    if (window.Importer) window.Importer.cancel(true);
     document.getElementById('importOverlay').style.display = 'none';
   },
 
   async handleImport(file) {
     const statusEl = document.getElementById('importStatus');
+    const ext = (file && file.name || '').split('.').pop().toLowerCase();
+
+    // PDF / DOCX：接入视觉大模型 API 识别试卷（js/importer.js）
+    if (ext === 'pdf' || ext === 'docx') {
+      if (window.Importer) {
+        await window.Importer.recognize(file);
+      } else {
+        statusEl.textContent = '大模型识别模块未加载（js/importer.js），无法识别 PDF / DOCX 试卷';
+        statusEl.className = 'import-status error';
+      }
+      return;
+    }
+
     statusEl.textContent = '正在解析文件...';
     statusEl.className = 'import-status';
 
     try {
       let paragraphs;
-      const ext = (file.name || '').split('.').pop().toLowerCase();
 
-      // 不支持的文件类型
-      const supported = ['json', 'markdown', 'md', 'docx', 'pdf'];
+      // 本地解析仅支持 .json / .markdown（.md 为同格式简写）
+      const supported = ['json', 'markdown', 'md'];
       if (!supported.includes(ext)) {
-        statusEl.textContent = '不支持的文件格式，请使用 .json / .markdown / .docx / .pdf';
+        statusEl.textContent = '本地解析仅支持 .json / .markdown 格式；.pdf / .docx 请使用大模型视觉识别（请确认文件扩展名为 .pdf 或 .docx）';
         statusEl.className = 'import-status error';
         return;
       }
@@ -1090,19 +1132,9 @@ const App = {
         return;
       }
 
-      // PDF：用 pdf.js 提取文本
-      if (ext === 'pdf') {
-        paragraphs = await readPdfText(file);
-      }
-      // Word：用 JSZip 提取文本
-      else if (ext === 'docx') {
-        paragraphs = await readDocxText(file);
-      }
       // Markdown / 纯文本
-      else {
-        const text = await file.text();
-        paragraphs = text.split('\n');
-      }
+      const text = await file.text();
+      paragraphs = text.split('\n');
 
       const nonEmpty = paragraphs.filter(p => p && p.trim());
       if (nonEmpty.length === 0) {
@@ -1400,7 +1432,7 @@ const App = {
       const clearBtn = e.target.closest('#btnClearFacets');
 
       if (clearBtn) {
-        this.state.filters = { topic: [], type: [], series: [], mistake: [], year: [], region: [] };
+        this.state.filters = { topic: [], type: [], series: [], mistake: [], variant: [], year: [], region: [] };
         this.refresh();
         return;
       }
@@ -1459,6 +1491,7 @@ const App = {
         case 'toggle': this.toggleSelect(id); break;
         case 'mistake': this.toggleMistake(id); break;
         case 'mistake-tag': this.toggleMistakeTag(id, actionEl.dataset.tag); break;
+        case 'adapt': if (window.Adapt) window.Adapt.open(id); break;
         case 'untoggle': this.removeSelect(id); break;
         case 'record-toggle': this.toggleRecord(id); break;
         case 'record-reload': this.reloadRecord(id); break;
@@ -1535,6 +1568,7 @@ const App = {
         case 'toggle': this.toggleSelect(id); break;
         case 'mistake': this.toggleMistake(id); break;
         case 'mistake-tag': this.toggleMistakeTag(id, actionEl.dataset.tag); break;
+        case 'adapt': if (window.Adapt) window.Adapt.open(id); break;
       }
     });
 
@@ -1550,7 +1584,14 @@ const App = {
     document.getElementById('btnImport').addEventListener('click', () => this.openImport());
     document.getElementById('btnCloseImport').addEventListener('click', () => this.closeImport());
     document.getElementById('fileInput').addEventListener('change', (e) => {
-      if (e.target.files.length) this.handleImport(e.target.files[0]);
+      if (e.target.files.length) {
+        const f = e.target.files[0];
+        e.target.value = '';
+        this.handleImport(f);
+      }
+    });
+    document.getElementById('btnCancelImport').addEventListener('click', () => {
+      if (window.Importer) window.Importer.cancel();
     });
     document.getElementById('btnConfirmImport').addEventListener('click', () => this.confirmImport());
 
