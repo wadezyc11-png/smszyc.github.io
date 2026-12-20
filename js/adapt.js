@@ -337,12 +337,12 @@
     '【质量控制（每道变式必须全部满足）】物理合理性、条件充分性（无多余矛盾条件、无缺条件）、答案正确性、逻辑严密性、结构完整性（情境—条件—过程—设问完整）、难度适切性、各变式相互独立（不重复考同一变化点）。',
     '',
     '【输出格式要求（极其重要）】',
-    '1. 只输出一个合法的 JSON 对象，不要输出任何解释性文字，不要使用 Markdown 代码围栏（不要出现 ```json）。',
-    '2. 字符串内的数学公式统一使用 $...$ 作为定界符（单个公式一对 $，不要使用 \\( \\) 或 \\[ \\]）。',
+    '1. 只输出一个合法的 JSON 对象，不要输出任何解释性文字，不要使用 Markdown 代码围栏（不要出现 ```json）。JSON 尽量紧凑（不要缩进和多余换行），所有字符串、数组、对象必须完整闭合，不得中途截断。',
+    '2. 字符串内的数学公式统一使用 $...$ 作为定界符（单个公式一对 $，不要使用 \\( \\) 或 \\[ \\]）。JSON 字符串中的 LaTeX 命令反斜杠必须按 JSON 规则写为双反斜杠（例如文本中的 \\frac 在 JSON 里写成 \\\\frac，\\mathrm 写成 \\\\mathrm，\\times 写成 \\\\times），不得只写单个反斜杠。',
     '3. 题干中不要出现“改编题”“变式题”等字样，应像正式试题一样自然表述。',
     '4. 题型 question_type 只能是「单选题」「多选题」「实验题」「计算题」之一。单选题、多选题必须给出 options 数组且恰好 4 个选项，每个选项以「A．」「B．」「C．」「D．」开头（全角句点），并给出唯一或明确的答案字母；实验题、计算题 options 置为空数组 []。',
-    '5. 若原题提供了图片占位符 [[IMG:n]]，只有在该图片在新情境中物理意义同样成立时才可在 stem 中沿用（编号必须来自原题）；否则不得使用任何 [[IMG:n]] 占位符，改为用文字完整描述所需信息。',
-    '6. 每道变式的 answer 必须给出最终结论（选择题给字母，计算题给关键结果或表达式），analysis 必须给出完整、分步、可核验的解析。',
+    '5. 图片不可改编：原题配图（[[IMG:n]]）必须保持原样，不得修改、重绘、替换或自行新增图片，改编只针对文字部分（题干、条件、选项、设问、情境、数据等）。仅当该图片在新情境中物理意义同样成立时才可在 stem 中原文沿用（编号必须来自原题）；若原图不适用，则不得使用任何 [[IMG:n]] 占位符，改为用文字完整描述所需信息。',
+    '6. 每道变式的 answer 必须给出最终结论（选择题给字母，计算题给关键结果或表达式），analysis 必须给出完整、分步、可核验的解析；解析要精炼扼要（保留关键方程、代入与结论即可），避免冗长铺陈导致整体输出超出长度上限被截断。',
     '7. JSON 结构必须严格如下：',
     '{',
     '  "original_analysis": {',
@@ -393,6 +393,7 @@
       loading: false,
       error: '',
       errorCode: '',
+      notice: '',
       modelLabel: '',
       lastMessages: null,
       _abort: null,
@@ -471,6 +472,7 @@
       st.loading = false;
       st.error = '';
       st.errorCode = '';
+      st.notice = '';
       st.rawText = '';
       st.result = null;
       st.modelLabel = '';
@@ -544,6 +546,7 @@
           </div>
           <button type="button" class="modal-close" data-adapt-action="close" title="关闭">&times;</button>
         </div>
+        <p class="adapt-img-note"><b>说明：</b>改编题不改编图片——题目原有配图（示意图、图像、实验图等）保持原样，不能修改或重绘，只改编文字部分（题干、条件、选项、设问、情境、数据等）；变式题如需用图，直接沿用原图，原图不适用时改用文字描述。</p>
         <div class="adapt-original">
           <div class="adapt-original-head">
             <span class="adapt-original-title">原题</span>
@@ -721,7 +724,8 @@
           </div>
           <div class="adapt-result-actions">${headActions.join('')}</div>
         </div>
-        <div class="adapt-saved-msg" id="adaptSavedMsg"></div>`;
+        <div class="adapt-saved-msg" id="adaptSavedMsg"></div>
+        ${st.notice ? `<div class="adapt-notice">${escapeHtml(st.notice)}</div>` : ''}`;
 
       // 一、原题分析
       const oa = res.original_analysis || {};
@@ -992,6 +996,7 @@
       const opts = this.collectOpts();
       st.error = '';
       st.errorCode = '';
+      st.notice = '';
       st.rawText = '';
       st.result = null;
       st.saved = new Set();
@@ -1031,12 +1036,49 @@
       this.render();
 
       try {
-        const messages = this.buildMessages(q, opts);
-        st.lastMessages = messages;
-        const text = await this.callLLM(messages, controller.signal);
-        st.rawText = text || '';
-        const parsed = this.parseResponse(text);
-        st.result = this.normalizeResult(parsed, q, opts);
+        const baseCount = Math.max(1, Math.min(4, Number(opts.count) || 2));
+        let count = baseCount;
+        let finalError = null;
+        for (let attempt = 0; attempt < 2; attempt++) {
+          const attemptOpts = Object.assign({}, opts, { count: count });
+          try {
+            const messages = this.buildMessages(q, attemptOpts);
+            st.lastMessages = messages;
+            const text = await this.callLLM(messages, controller.signal);
+            st.rawText = text || '';
+            this._parseTruncated = false;
+            const parsed = this.parseResponse(text);
+            const cutOff = !!this._parseTruncated || this._lastFinishReason === 'length';
+            const res = this.normalizeResult(parsed, q, attemptOpts);
+            const got = (res.variants || []).length;
+            if (cutOff && attempt === 0 && baseCount > 1) {
+              // 单次输出不完整（被长度截断或未给全）：自动把变式数量减半重试一次
+              count = Math.max(1, Math.floor(baseCount / 2));
+              finalError = null;
+              continue;
+            }
+            st.result = res;
+            if (attempt > 0) {
+              st.notice = `大模型单次输出长度有限，原定 ${baseCount} 道变式未能完整返回，已自动改为 ${count} 道重新生成（成功 ${got} 道）。如需更多变式，可分批生成或换用输出上限更大的模型。`;
+            } else if (cutOff || got < baseCount) {
+              st.notice = `大模型输出可能不完整（返回 ${got}/${baseCount} 道），结果仅供参考；建议减少变式数量后重试。`;
+            }
+            finalError = null;
+            break;
+          } catch (err) {
+            if (st._cancelled || (err && err.name === 'AbortError')) throw err;
+            if (err && err.code === 'TIMEOUT') throw err;
+            finalError = err;
+            const parseErr = err && (err.code === 'PARSE' || err.code === 'TRUNCATED' || /没有可用的变式题/.test(String(err.message || '')));
+            if (parseErr && attempt === 0 && baseCount > 1) {
+              count = Math.max(1, Math.floor(baseCount / 2));
+              finalError = null;
+              continue;
+            }
+            throw err;
+          }
+        }
+        if (finalError) throw finalError;
       } catch (err) {
         if (st._cancelled) {
           st.error = '已取消本次生成。';
@@ -1057,45 +1099,54 @@
     async callLLM(messages, signal) {
       const cfg = this.state.config;
       const url = normalizeBaseUrl(cfg.baseUrl) + '/chat/completions';
-      let timedOut = false;
-      const timer = setTimeout(() => {
-        timedOut = true;
-        try { if (this.state._abort) this.state._abort.abort(); } catch (e) { /* ignore */ }
-      }, 180000);
-      let res;
-      let raw;
-      try {
-        res = await fetch(url, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'Authorization': 'Bearer ' + cfg.apiKey,
-          },
-          body: JSON.stringify({
-            model: cfg.model,
-            messages: messages,
-            temperature: Number.isFinite(Number(cfg.temperature)) ? Number(cfg.temperature) : 0.6,
-            max_tokens: 4096,
-            stream: false,
-          }),
-          signal: signal,
-        });
-        raw = await res.text();
-      } catch (err) {
-        clearTimeout(timer);
-        if (timedOut) {
-          const e = new Error('请求超时');
-          e.code = 'TIMEOUT';
-          throw e;
+      this._lastFinishReason = '';
+
+      const post = async (maxTokens) => {
+        let timedOut = false;
+        const timer = setTimeout(() => {
+          timedOut = true;
+          try { if (this.state._abort) this.state._abort.abort(); } catch (e) { /* ignore */ }
+        }, 180000);
+        try {
+          const res = await fetch(url, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'Authorization': 'Bearer ' + cfg.apiKey,
+            },
+            body: JSON.stringify({
+              model: cfg.model,
+              messages: messages,
+              temperature: Number.isFinite(Number(cfg.temperature)) ? Number(cfg.temperature) : 0.6,
+              max_tokens: maxTokens,
+              stream: false,
+            }),
+            signal: signal,
+          });
+          const raw = await res.text();
+          clearTimeout(timer);
+          return { res, raw };
+        } catch (err) {
+          clearTimeout(timer);
+          if (timedOut) {
+            const e = new Error('请求超时');
+            e.code = 'TIMEOUT';
+            throw e;
+          }
+          if (err && err.name === 'AbortError') {
+            const e = new Error('已取消');
+            e.name = 'AbortError';
+            throw e;
+          }
+          throw new Error('网络请求失败：' + ((err && err.message) || err) + '。请检查网络连接与接口地址是否正确；若服务商未开放浏览器跨域（CORS）或页面为 https 而接口为 http，请求会被浏览器拦截，可改用「复制改编指令」到对应大模型网页端使用。');
         }
-        if (err && err.name === 'AbortError') {
-          const e = new Error('已取消');
-          e.name = 'AbortError';
-          throw e;
-        }
-        throw new Error('网络请求失败：' + ((err && err.message) || err) + '。请检查网络连接与接口地址是否正确；若服务商未开放浏览器跨域（CORS）或页面为 https 而接口为 http，请求会被浏览器拦截，可改用「复制改编指令」到对应大模型网页端使用。');
+      };
+
+      // 优先请求较大的输出上限（8192 tokens），避免长题组被截断；若服务商不支持返回 400 则自动降为 4096 重试
+      let { res, raw } = await post(8192);
+      if (!res.ok && res.status === 400 && /max_tokens|max_output|maximum|too large|exceed|超出|上限/i.test(String(raw || ''))) {
+        ({ res, raw } = await post(4096));
       }
-      clearTimeout(timer);
 
       if (!res.ok) {
         let detail = '';
@@ -1129,11 +1180,15 @@
       }
       const choice = data && data.choices && data.choices[0];
       const msg = choice && choice.message;
+      this._lastFinishReason = (choice && choice.finish_reason) || '';
       let content = msg && msg.content;
       if (Array.isArray(content)) {
         content = content.map(x => (x && (x.text || x.content)) || '').join('');
       }
       if (!content || !String(content).trim()) {
+        if (msg && (msg.reasoning_content || msg.reasoning)) {
+          throw new Error('模型只返回了思考过程（reasoning_content）而未给出最终 JSON 答案，通常是思考内容占满了输出长度。请换用非推理对话模型（如 deepseek-chat、qwen-plus 等），或减少变式题数量后重试。');
+        }
         throw new Error('接口未返回有效内容（choices[0].message.content 为空），请检查模型名称或稍后重试。');
       }
       return String(content);
@@ -1170,7 +1225,7 @@
       lines.push(`- 训练层次：${levelText}`);
       lines.push(`- 附加要求：${opts.extra || '无'}`);
       if (images.length) {
-        lines.push(`- 原题图片占位符编号：${images.join('、')}。仅当图片在新情境下物理意义仍然成立时才可在 stem 中沿用 [[IMG:n]]，否则请勿使用任何图片占位符。`);
+        lines.push(`- 题目图片不可改编：原题图片占位符编号 ${images.join('、')}，配图只能原样沿用、不得修改或重绘；仅当图片在新情境下物理意义仍然成立时才可在 stem 中沿用 [[IMG:n]]，否则请勿使用任何图片占位符，改用文字说明。`);
       }
       lines.push('');
       lines.push(`请再次确认：只输出一个合法 JSON 对象，不要任何解释文字或 Markdown 代码块；共 ${opts.count} 道变式，每道均包含 type / strategy / level / question_type / stem / options / answer / analysis / changed_vs_original / training_goal / quality_check。`);
@@ -1180,27 +1235,201 @@
       ];
     },
 
-    /** 解析大模型返回文本为 JSON 对象 */
+    /** 解析大模型返回文本为 JSON 对象（容错：围栏 / 前后解释文字 / LaTeX 单反斜杠 / 控制字符 / 尾逗号 / 中文引号 / 输出截断补齐） */
     parseResponse(text) {
-      const s0 = String(text == null ? '' : text).trim();
+      this._parseTruncated = false;
+      const clean = String(text == null ? '' : text).replace(/^\uFEFF/, '').replace(/[\u200B-\u200D\uFEFF]/g, '');
+      const s0 = clean.trim();
       if (!s0) throw new Error('大模型返回内容为空。');
       // 去掉 Markdown 代码围栏
-      let s = s0.replace(/^```(?:json|JSON)?\s*/m, '').replace(/```\s*$/m, '').trim();
-      try {
-        return JSON.parse(s);
-      } catch (e) { /* 继续尝试截取 JSON 主体 */ }
-      const start = s.indexOf('{');
-      const end = s.lastIndexOf('}');
-      if (start >= 0 && end > start) {
-        const body = s.slice(start, end + 1);
-        try {
-          return JSON.parse(body);
-        } catch (e) { /* 尝试修复尾逗号 */ }
-        try {
-          return JSON.parse(body.replace(/,\s*([}\]])/g, '$1'));
-        } catch (e) { /* 解析失败 */ }
+      const s = s0.replace(/```[a-zA-Z]*\s*/g, '').replace(/```/g, '').trim();
+
+      /** 常见 LaTeX 命令名（用于识别 JSON 字符串里未转义的 LaTeX 反斜杠） */
+      const LATEX_CMDS = new Set((
+        'frac dfrac tfrac sqrt root mathrm mathbf mathit mathsf mathtt mathcal mathbb mathscr mathfrak operatorname text textbf textit textrm texttt textnormal textcolor color boxed overline underline overbrace underbrace vec hat bar tilde widehat widetilde dot ddot acute grave breve check overrightarrow overleftarrow left right middle big Big bigg Bigg bigl bigr Bigl Bigr biggl biggr displaystyle textstyle scriptstyle limits nolimits ' +
+        'alpha beta gamma delta epsilon varepsilon zeta eta theta vartheta iota kappa lambda mu nu xi omicron pi varpi rho varrho sigma varsigma tau upsilon phi varphi chi psi omega Gamma Delta Theta Lambda Xi Pi Sigma Upsilon Phi Psi Omega ' +
+        'times cdot cdots ldots dots vdots ddots div pm mp ast star circ degree prime because therefore le leq ge geq ne neq ll gg approx equiv sim simeq cong propto parallel perp in notin ni subset subseteq supset supseteq cup cap setminus emptyset varnothing forall exists nexists neg ' +
+        'to rightarrow leftarrow leftrightarrow Rightarrow Leftarrow Leftrightarrow longrightarrow longleftarrow longleftrightarrow Longrightarrow Leftarrow Longleftrightarrow mapsto uparrow downarrow updownarrow nearrow searrow swarrow nwarrow rightleftharpoons ' +
+        'infty partial nabla sum prod int iint iiint oint lim log ln lg exp sin cos tan cot sec csc arcsin arccos arctan sinh cosh tanh coth max min sup inf det dim ker gcd hom arg Pr mod bmod pmod ' +
+        'quad qquad space hspace vspace overset underset stackrel binom choose over atop not nless ngtr nleq ngeq nsim ncong nmid nparallel nsubseteq nsupseteq nrightarrow nleftarrow natural neg flat sharp ' +
+        'begin end rm bf it sc sf tt boldsymbol bm bullet lfloor rfloor lceil rceil langle rangle lvert rvert lVert rVert vert Vert backslash leftrightarrow neg nogg ' +
+        'frown flat fbox footnotesize raisebox ref rule roman normalsize notag tag top tiny tabular mathring ldotp cdotp varnothing to from ni aleph hbar ell wp Re Im degree '
+      ).split(/\s+/).filter(Boolean));
+
+      /** 字符串内未转义的 LaTeX 反斜杠翻倍为 \\，其余合法 JSON 转义保持不变 */
+      const fixBackslashes = (src) => {
+        let out = '';
+        let inStr = false;
+        for (let i = 0; i < src.length; i++) {
+          const ch = src[i];
+          if (!inStr) {
+            if (ch === '"') inStr = true;
+            out += ch;
+            continue;
+          }
+          if (ch === '"') { inStr = false; out += ch; continue; }
+          if (ch !== '\\') { out += ch; continue; }
+          const next = src[i + 1];
+          if (next === undefined) { out += '\\\\'; continue; }
+          if (next === '\\' || next === '"' || next === '/') { out += '\\' + next; i++; continue; }
+          if (next === 'u') {
+            if (/^[0-9a-fA-F]{4}$/.test(src.slice(i + 2, i + 6))) { out += '\\u'; i++; continue; }
+            out += '\\\\';
+            continue;
+          }
+          if (/[A-Za-z]/.test(next)) {
+            let j = i + 1;
+            while (j < src.length && /[A-Za-z]/.test(src[j])) j++;
+            const word = src.slice(i + 1, j);
+            if (LATEX_CMDS.has(word)) { out += '\\\\' + word; i = j - 1; continue; }
+            if (word.length > 1 && 'bfnrt'.indexOf(word[0]) >= 0) {
+              // 如 \n 后紧跟英文单词：保留 JSON 换行转义，只消费反斜杠与首字母
+              out += '\\' + word[0];
+              i = i + 1;
+              continue;
+            }
+            out += '\\\\' + word;
+            i = j - 1;
+            continue;
+          }
+          out += '\\\\';
+        }
+        return out;
+      };
+
+      /** 转义字符串内的裸控制字符（换行 / 制表符等） */
+      const escapeCtrl = (src) => {
+        let out = '';
+        let inStr = false, esc = false;
+        for (let i = 0; i < src.length; i++) {
+          const ch = src[i];
+          if (inStr) {
+            if (esc) { out += ch; esc = false; continue; }
+            if (ch === '\\') { out += ch; esc = true; continue; }
+            if (ch === '"') { out += ch; inStr = false; continue; }
+            if (ch === '\n') { out += '\\n'; continue; }
+            if (ch === '\r') { out += '\\r'; continue; }
+            if (ch === '\t') { out += '\\t'; continue; }
+            const code = ch.charCodeAt(0);
+            if (code < 0x20) { out += '\\u' + code.toString(16).padStart(4, '0'); continue; }
+            out += ch;
+          } else {
+            if (ch === '"') inStr = true;
+            out += ch;
+          }
+        }
+        return out;
+      };
+      const stripTrailing = (src) => src.replace(/,\s*([}\]])/g, '$1');
+
+      /** 尝试多种常见修复方式解析候选文本 */
+      const parseCandidate = (txt) => {
+        const bs = fixBackslashes(txt);
+        const esc = escapeCtrl(bs);
+        const cq = esc.replace(/[“”]/g, '"');
+        const cands = [bs, stripTrailing(bs), esc, stripTrailing(esc), cq, stripTrailing(cq)];
+        for (let i = 0; i < cands.length; i++) {
+          try {
+            const v = JSON.parse(cands[i]);
+            if (v && typeof v === 'object') return v;
+          } catch (e) { /* 下一个候选 */ }
+        }
+        return null;
+      };
+
+      // 1) 整段直接尝试
+      let parsed = parseCandidate(s);
+      if (parsed) return parsed;
+
+      // 2) 从第一个 '{' 开始找配对的 '}'（字符串感知）
+      const open = s.indexOf('{');
+      if (open < 0) {
+        const err = new Error('大模型返回的内容不是合法 JSON（未找到 JSON 对象，可能夹带解释文字或格式有误）。可在弹窗中展开「查看大模型原始返回」排查。');
+        err.code = 'PARSE';
+        throw err;
       }
-      throw new Error('大模型返回的内容不是合法 JSON（可能夹带解释文字或输出被截断）。可在弹窗中展开「查看大模型原始返回」排查，也可减少变式题数量后重试。');
+      let depth = 0, inStr = false, esc = false, closeIdx = -1;
+      for (let i = open; i < s.length; i++) {
+        const ch = s[i];
+        if (inStr) {
+          if (esc) esc = false;
+          else if (ch === '\\') esc = true;
+          else if (ch === '"') inStr = false;
+          continue;
+        }
+        if (ch === '"') { inStr = true; continue; }
+        if (ch === '{') depth++;
+        else if (ch === '}') {
+          depth--;
+          if (depth === 0) { closeIdx = i; break; }
+        }
+      }
+      if (closeIdx > open) {
+        parsed = parseCandidate(s.slice(open, closeIdx + 1));
+        if (parsed) return parsed;
+      }
+
+      // 3) 截断修复：从末尾逐步裁剪不完整的尾部并补齐未闭合的字符串与括号
+      const closeTruncated = (prefix) => {
+        let str = false, e = false;
+        const stack = [];
+        for (let i = 0; i < prefix.length; i++) {
+          const ch = prefix[i];
+          if (str) {
+            if (e) e = false;
+            else if (ch === '\\') e = true;
+            else if (ch === '"') str = false;
+            continue;
+          }
+          if (ch === '"') str = true;
+          else if (ch === '{') stack.push('}');
+          else if (ch === '[') stack.push(']');
+          else if (ch === '}' || ch === ']') stack.pop();
+        }
+        let body = prefix;
+        if (str) {
+          if (e) body = body.slice(0, -1);
+          body += '"';
+        }
+        body = body.replace(/[\s,]+$/, '');
+        body = body.replace(/,?\s*"(?:[^"\\]|\\.)*"\s*:\s*$/, '');
+        return body + stack.reverse().join('');
+      };
+      const lastComma = (src, from, end) => {
+        let str = false, e = false, d = 0, last = -1;
+        for (let i = from; i < end; i++) {
+          const ch = src[i];
+          if (str) {
+            if (e) e = false;
+            else if (ch === '\\') e = true;
+            else if (ch === '"') str = false;
+            continue;
+          }
+          if (ch === '"') str = true;
+          else if (ch === '{' || ch === '[') d++;
+          else if (ch === '}' || ch === ']') d--;
+          else if (ch === ',' && d >= 1) last = i;
+        }
+        return last;
+      };
+      let end = closeIdx > open ? closeIdx + 1 : s.length;
+      for (let round = 0; round < 80; round++) {
+        parsed = parseCandidate(closeTruncated(s.slice(open, end)));
+        if (parsed) {
+          this._parseTruncated = true;
+          return parsed;
+        }
+        const cut = lastComma(s, open, end);
+        if (cut <= open) break;
+        end = cut;
+      }
+
+      const trunc = closeIdx < 0;
+      const err = new Error(trunc
+        ? '大模型返回的 JSON 不完整（输出被截断，常见于变式题较多或解析过长）。可在弹窗中展开「查看大模型原始返回」排查；建议把变式题数量减少（如 1–2 道）后重试，或换用输出上限更大的模型。'
+        : '大模型返回的内容不是合法 JSON（可能夹带解释文字或格式有误）。可在弹窗中展开「查看大模型原始返回」排查，也可减少变式题数量后重试。');
+      err.code = trunc ? 'TRUNCATED' : 'PARSE';
+      throw err;
     },
 
     /** 统一字段名（兼容 snake_case / camelCase / 中文键） */
@@ -1230,13 +1459,13 @@
         let optionsRaw = pick(v, ['options', 'choices', '选项']);
         let options = [];
         if (Array.isArray(optionsRaw)) {
-          options = optionsRaw.map(x => (typeof x === 'string' ? x : (x && (x.text || x.content)) || '')).map(x => String(x).trim()).filter(Boolean);
+          options = optionsRaw.map(x => (typeof x === 'string' ? x : (x && (x.text || x.content)) || '')).map(x => unescapeLiteralNewlines(String(x)).trim()).filter(Boolean);
         } else if (typeof optionsRaw === 'string' && optionsRaw.trim()) {
-          options = optionsRaw.split(/\n+/).map(x => x.trim()).filter(Boolean);
+          options = unescapeLiteralNewlines(optionsRaw).split(/\n+/).map(x => x.trim()).filter(Boolean);
         }
         const answer = str(pick(v, ['answer', 'answers', '参考答案', '答案']));
         const analysis = str(pick(v, ['analysis', 'solution', 'explanation', '解析', '详解', '解答']));
-        variants.push({
+        const item = {
           number: Number(pick(v, ['number', 'no', 'index', '题号'])) || i + 1,
           type: vtype,
           strategy: str(pick(v, ['strategy', 'strategy_type', 'strategyType', '改编策略', 'method'])) || str(pick(da, ['strategies', '推荐改编策略'])) || '单变量改变',
@@ -1249,7 +1478,10 @@
           changed_vs_original: str(pick(v, ['changed_vs_original', 'changedVsOriginal', 'difference', 'diff', '与原题主要区别', '与原题的区别', 'changed'])),
           training_goal: str(pick(v, ['training_goal', 'trainingGoal', '训练目标', 'goal'])),
           quality_check: str(pick(v, ['quality_check', 'qualityCheck', '质量检查', 'qualityCheckSummary', 'self_check', 'check'])),
-        });
+        };
+        // 图片不改编：原题配图随变式题一并保留并在题干中补齐占位符
+        this.attachOriginalImages(item, q && q.images);
+        variants.push(item);
       });
 
       if (!variants.length) {
@@ -1506,20 +1738,31 @@
     },
 
     /** ============ 保存到题库（改编题） ============ */
+    /** 图片不改编：保留原题全部配图，清理无效占位符，并为文本中缺失的原图补齐 [[IMG:n]]（追加到题干末尾） */
+    attachOriginalImages(fields, origImages) {
+      const imgs = (Array.isArray(origImages) ? origImages : []).filter(img => img && img.id);
+      if (!imgs.length) return fields;
+      const valid = new Set(imgs.map(img => img.id));
+      const clean = (t) => String(t == null ? '' : t).replace(/\[\[(IMG:\d+)\]\]/g, (m, id) => (valid.has(id) ? m : ''));
+      fields.stem = clean(fields.stem).replace(/\s+$/, '');
+      if (Array.isArray(fields.options)) fields.options = fields.options.map(clean);
+      fields.answer = clean(fields.answer);
+      fields.analysis = clean(fields.analysis);
+      const joined = [fields.stem].concat(fields.options || [], [fields.answer, fields.analysis]).join('\n');
+      const missing = imgs.filter(img => joined.indexOf('[[' + img.id + ']]') < 0);
+      if (missing.length) {
+        const add = missing.map(img => '[[' + img.id + ']]').join('\n');
+        fields.stem = fields.stem ? fields.stem + '\n' + add : add;
+      }
+      return fields;
+    },
+
     variantToQuestion(v, orig) {
       const st = this.state;
       const qtype = PHYSICS_TYPES.includes(v.question_type) ? v.question_type : (orig.type || '计算题');
       const origImages = Array.isArray(orig.images) ? orig.images : [];
-      const usedIds = new Set();
-      let stem = String(v.stem || '').trim();
-      stem = stem.replace(/\[\[(IMG:\d+)\]\]/g, (m, id) => {
-        if (origImages.some(img => img.id === id)) {
-          usedIds.add(id);
-          return m;
-        }
-        return '';
-      });
-      let options = Array.isArray(v.options) ? v.options.map(o => String(o == null ? '' : o).trim()).filter(Boolean) : [];
+      let stem = unescapeLiteralNewlines(String(v.stem || '').trim());
+      let options = Array.isArray(v.options) ? v.options.map(o => unescapeLiteralNewlines(String(o == null ? '' : o).trim())).filter(Boolean) : [];
       if (qtype === '单选题' || qtype === '多选题') {
         options = options.slice(0, 4).map((o, i) => {
           const letter = 'ABCD'[i];
@@ -1529,15 +1772,22 @@
       } else {
         options = [];
       }
-      const images = origImages.filter(img => usedIds.has(img.id)).map(img => Object.assign({}, img));
-      return {
-        type: qtype,
+      const fields = {
         stem: stem,
         options: options,
-        answer: String(v.answer || '').trim(),
-        analysis: String(v.analysis || '').trim(),
+        answer: unescapeLiteralNewlines(String(v.answer || '').trim()),
+        analysis: unescapeLiteralNewlines(String(v.analysis || '').trim()),
+      };
+      // 图片不改编：原题全部配图随改编题一并导入，并补齐题干中的图片占位符
+      this.attachOriginalImages(fields, origImages);
+      return {
+        type: qtype,
+        stem: fields.stem,
+        options: fields.options,
+        answer: fields.answer,
+        analysis: fields.analysis,
         topics: (orig.topics || []).slice(),
-        images: images,
+        images: origImages.map(img => Object.assign({}, img)),
         source: '改编题',
         series: orig.series || '',
         year: orig.year || '',
@@ -1641,11 +1891,19 @@
     if (v == null) return '';
     if (Array.isArray(v)) return v.map(str).filter(Boolean).join('；');
     if (typeof v === 'object') {
-      if (typeof v.text === 'string') return v.text.trim();
-      if (typeof v.content === 'string') return v.content.trim();
+      if (typeof v.text === 'string') return unescapeLiteralNewlines(v.text).trim();
+      if (typeof v.content === 'string') return unescapeLiteralNewlines(v.content).trim();
       return '';
     }
-    return String(v).trim();
+    return unescapeLiteralNewlines(String(v)).trim();
+  }
+
+  /** 把模型误写成字面量的换行符（\n）还原为真实换行；不误伤 LaTeX 命令（如 \nu、\neq、\nabla） */
+  function unescapeLiteralNewlines(s) {
+    return String(s == null ? '' : s)
+      .replace(/\\r\\n/g, '\n')
+      .replace(/\\n(?![A-Za-z])/g, '\n')
+      .replace(/\\t(?![A-Za-z])/g, ' ');
   }
 
   function toList(v) {

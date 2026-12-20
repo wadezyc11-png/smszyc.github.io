@@ -117,6 +117,64 @@ const App = {
     this.state.seedQuestions = list;
     this.state.seedSources = new Set(seeds.map(s => s.source || '').filter(Boolean));
     await this.migrateStoredSeeds(seeds);
+    await this.repairAdaptedQuestions();
+  },
+
+  /**
+   * 修复历史改编题：
+   * 1) 图片不改编——旧版本保存时丢失的原题配图按 originId 从内置题库补回，并在题干补齐 [[IMG:n]] 占位符；
+   * 2) 模型误写成字面量的换行符（\n、\r\n、\t）还原为真实换行（不影响 \nu、\neq 等 LaTeX 命令）。
+   */
+  async repairAdaptedQuestions() {
+    const data = DB.load();
+    const stored = data.questions || [];
+    if (!stored.length) return;
+    const unesc = (s) => String(s == null ? '' : s)
+      .replace(/\\r\\n/g, '\n')
+      .replace(/\\n(?![A-Za-z])/g, '\n')
+      .replace(/\\t(?![A-Za-z])/g, ' ');
+    const seedById = new Map((this.state.seedQuestions || []).map(x => [x.id, x]));
+    const userById = new Map(stored.map(x => [x.id, x]));
+    let changed = false;
+    stored.forEach(q => {
+      if (!q || !q.adapted) return;
+      let dirty = false;
+      ['stem', 'answer', 'analysis'].forEach(k => {
+        if (typeof q[k] === 'string') {
+          const v = unesc(q[k]);
+          if (v !== q[k]) { q[k] = v; dirty = true; }
+        }
+      });
+      if (Array.isArray(q.options)) {
+        const opts = q.options.map(unesc);
+        if (opts.some((o, i) => o !== q.options[i])) { q.options = opts; dirty = true; }
+      }
+      let imgs = Array.isArray(q.images) ? q.images.filter(x => x && x.id) : [];
+      if (!imgs.length && q.originId) {
+        const origin = seedById.get(q.originId) || userById.get(q.originId);
+        const oimgs = origin && Array.isArray(origin.images) ? origin.images.filter(x => x && x.id) : [];
+        if (oimgs.length) {
+          imgs = oimgs.map(x => Object.assign({}, x));
+          q.images = imgs;
+          dirty = true;
+        }
+      }
+      if (imgs.length) {
+        const joined = [q.stem].concat(q.options || [], [q.answer, q.analysis]).join('\n');
+        const missing = imgs.filter(x => joined.indexOf('[[' + x.id + ']]') < 0);
+        if (missing.length) {
+          q.stem = (String(q.stem || '').replace(/\s+$/, '') + '\n' + missing.map(x => '[[' + x.id + ']]').join('\n')).replace(/^\n+/, '');
+          dirty = true;
+        }
+      }
+      if (dirty) changed = true;
+    });
+    if (!changed) return;
+    try {
+      await DB.save(data);
+    } catch (err) {
+      console.warn('修复历史改编题失败：', err);
+    }
   },
 
   loadSeedBanks() {
@@ -901,6 +959,7 @@ const App = {
         <p>每道题卡片「加入易错题」旁有「进行改编」按钮，依据《高中物理试题变式改编的逻辑与操作流程》进行变式改编：围绕原题核心知识与物理模型，从<b>条件变式 / 情境变式 / 过程变式 / 模型变式 / 设问变式 / 表征变式</b>六个维度，采用<b>单变量改变 / 多变量组合 / 条件增加 / 条件删减 / 正向与逆向转换 / 临界条件转换</b>六种策略，按「原题识别与解析 → 核心考查点确定 → 可变因素提取 → 变式方向选择 → 变式题生成 → 独立求解验证 → 关联分析与训练编排」七步流程生成变式题组，并按基础巩固型 / 方法迁移型 / 综合应用型 / 思维拓展型四层梯度编排。</p>
         <p>改编支持两种方式：<b>大模型改编</b>——在弹窗内选择服务商（内置 DeepSeek、通义千问、智谱 GLM、Kimi、豆包、SiliconFlow、OpenAI 等 OpenAI 兼容接口，也可自定义 Base URL）并填入自己的 API Key，Key 仅保存在本机浏览器，请求由浏览器直接发往所选服务商；<b>本地规则方案</b>——不联网生成原题分析、变式方向与每道变式的设计提纲，也可复制完整改编指令到任意大模型网页端使用。</p>
         <p>确认满意的变式题点击「加入改编题库」（或「全部加入改编题库」），题目会带「改编题」标签保存在本机题库，可在左侧目录「改编题」中筛选查看（改编题 / 原题），也会归入「按试卷浏览 → 改编题」。</p>
+        <p><b>图片说明：</b>改编题<b>不改编图片</b>——题目原有配图（示意图、图像、实验装置图等）保持原样，不能修改或重绘，只改编文字部分（题干、条件、选项、设问、情境、数据等）。变式题如需用图，直接沿用原题图片；若原图在新情境下不再适用，则改用文字描述。</p>
 
         <h3>导入试卷</h3>
         <p>「导入试卷」的 <b>.json</b>（含图片的题库文件，由本地脚本 <code>import_docx.py</code> 生成）与 <b>.markdown</b>（纯文本试卷）在浏览器本地解析入库，不需要联网。</p>
