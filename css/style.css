@@ -301,6 +301,42 @@ body {
   border-radius: 4px;
 }
 .q-img + .q-img { margin-left: 2px; }
+/* 多图题（≥3 张，如图a/图b/图c/图d）：横向等高排列，每张图宽度按自身宽高比分配（flex-grow 取宽高比） */
+.q-img-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  margin: 6px 0 8px;
+}
+.q-img-item {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  min-width: 0;
+}
+.q-img-item .q-img {
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  height: auto;
+  margin: 0;
+}
+.q-img-label {
+  margin-top: 3px;
+  font-size: 13px;
+  line-height: 1.3;
+  text-align: center;
+  white-space: nowrap;
+}
+/* 手机上四张图挤在一行会太小：改为两列网格，底边对齐 */
+@media (max-width: 640px) {
+  .q-img-row {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px 12px;
+  }
+  .q-img-item { justify-content: flex-end; }
+}
 .img-missing {
   display: inline-block;
   padding: 2px 8px;

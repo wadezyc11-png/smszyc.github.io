@@ -679,23 +679,119 @@ const App = {
     return this.renderRich(q.stem, q.images);
   },
 
+  /** 图片自然宽高比（直接读 PNG/JPEG/GIF 文件头，结果缓存在图片对象上） */
+  imageAspect(img) {
+    if (img._ar) return img._ar;
+    let ar = 1.5;
+    try {
+      const d = img.data || '';
+      const comma = d.indexOf(',');
+      if (comma > 0 && d.slice(0, comma).indexOf('base64') >= 0) {
+        const bin = atob(d.slice(comma + 1));
+        const u16 = i => (bin.charCodeAt(i) << 8) | bin.charCodeAt(i + 1);
+        const u32 = i => ((bin.charCodeAt(i) << 24) >>> 0) + (bin.charCodeAt(i + 1) << 16) + (bin.charCodeAt(i + 2) << 8) + bin.charCodeAt(i + 3);
+        let w = 0, h = 0;
+        if (bin.length > 24 && bin.charCodeAt(0) === 0x89 && bin.substr(1, 3) === 'PNG') {
+          w = u32(16); h = u32(20);
+        } else if (bin.length > 8 && bin.charCodeAt(0) === 0xFF && bin.charCodeAt(1) === 0xD8) {
+          let i = 2;
+          while (i + 8 < bin.length) {
+            if (bin.charCodeAt(i) !== 0xFF) { i++; continue; }
+            const marker = bin.charCodeAt(i + 1);
+            if (marker === 0xFF) { i++; continue; }
+            if (marker === 0xD8 || marker === 0x01 || (marker >= 0xD0 && marker <= 0xD7)) { i += 2; continue; }
+            if (marker >= 0xC0 && marker <= 0xCF && marker !== 0xC4 && marker !== 0xC8 && marker !== 0xCC) {
+              h = u16(i + 5); w = u16(i + 7); break;
+            }
+            i += 2 + u16(i + 2);
+          }
+        } else if (bin.length > 10 && bin.substr(0, 3) === 'GIF') {
+          w = bin.charCodeAt(6) | (bin.charCodeAt(7) << 8);
+          h = bin.charCodeAt(8) | (bin.charCodeAt(9) << 8);
+        }
+        if (w > 0 && h > 0) ar = w / h;
+      }
+    } catch (e) {}
+    ar = Math.max(0.35, Math.min(4, ar));
+    img._ar = ar;
+    return ar;
+  },
+
+  /** 多图题中图片之间的短标签（如「（图a）」「图甲」「(b)」）；空串也算 */
+  isImgLabel(s) {
+    s = (s || '').replace(/\s+/g, '');
+    if (!s) return true;
+    if (s.length > 6) return false;
+    return /^[（(]?图?[a-zA-Z0-9甲乙丙丁戊己庚辛壬癸]{1,2}[)）]?$/.test(s);
+  },
+
   /** 渲染富文本（题干/选项/答案/解析通用），支持图片占位符 */
   renderRich(text, images) {
     if (text == null) return '';
-    let html = escapeHtml(text);
-    // 图片占位符
-    html = html.replace(/\[\[(IMG:\d+)\]\]/g, (m, id) => {
-      const img = (images || []).find(x => x.id === id);
+    const raw = String(text);
+    const imgs = images || [];
+    const richText = s => escapeHtml(s).replace(/\n/g, '<br>');
+    const imgHtml = (id, inRow) => {
+      const img = imgs.find(x => x.id === id);
       if (img && img.data) {
-        // img.w 为原卷图片宽度（cm）：按 96dpi 换算成 CSS 像素，保证显示大小与试卷一致
-        const wpx = img.w ? Math.round(img.w / 2.54 * 96) : 0;
+        // img.w 为原卷图片宽度（cm）：按 96dpi 换算成 CSS 像素，保证显示大小与试卷一致（横排行内改由 CSS 按宽高比分配）
+        const wpx = (!inRow && img.w) ? Math.round(img.w / 2.54 * 96) : 0;
         const style = wpx ? ` style="width:${wpx}px"` : '';
-        return `<img class="q-img" src="${img.data}" alt="题目图"${style}>`;
+        return { img: img, html: `<img class="q-img" src="${img.data}" alt="题目图"${style}>` };
       }
-      return '<span class="img-missing">[图]</span>';
-    });
-    html = html.replace(/\n/g, '<br>');
-    return html;
+      return { img: null, html: '<span class="img-missing">[图]</span>' };
+    };
+
+    const phs = [];
+    const phRe = /\[\[(IMG:\d+)\]\]/g;
+    let mm;
+    while ((mm = phRe.exec(raw))) phs.push({ start: mm.index, end: mm.index + mm[0].length, id: mm[1] });
+
+    let out = '';
+    let cursor = 0;
+    let i = 0;
+    while (i < phs.length) {
+      // 从第 i 张图开始，找出连续的「图片 + 短标签」序列
+      let j = i;
+      const labels = [];
+      while (j + 1 < phs.length) {
+        const gap = raw.slice(phs[j].end, phs[j + 1].start);
+        if (!this.isImgLabel(gap)) break;
+        labels.push(gap.replace(/\s+/g, ''));
+        j++;
+      }
+      const count = j - i + 1;
+      let tailEnd = phs[j].end;
+      let tailLabel = '';
+      if (count >= 3) {
+        // 最后一张图后的短标签（单独一行，或标签后紧跟换行）
+        const rest = raw.slice(phs[j].end);
+        const tm = rest.match(/^[ \t]*\n?[ \t]*([^\n]{1,8})(\n|$)/);
+        if (tm && tm[1].trim() && this.isImgLabel(tm[1])) {
+          tailLabel = tm[1].replace(/\s+/g, '');
+          tailEnd = phs[j].end + tm[0].length;
+        }
+        out += richText(raw.slice(cursor, phs[i].start));
+        const cells = [];
+        for (let k = i; k <= j; k++) {
+          const item = imgHtml(phs[k].id, true);
+          const label = k < j ? labels[k - i] : tailLabel;
+          // flex-grow 取宽高比：每张图宽度按比例分配后，高度恰好一致
+          const ar = item.img ? this.imageAspect(item.img) : 1.5;
+          cells.push(`<div class="q-img-item" style="flex:${ar.toFixed(3)} 1 0">${item.html}${label ? `<div class="q-img-label">${escapeHtml(label)}</div>` : ''}</div>`);
+        }
+        out += `<div class="q-img-row">${cells.join('')}</div>`;
+        cursor = tailEnd;
+        i = j + 1;
+      } else {
+        out += richText(raw.slice(cursor, phs[i].start));
+        out += imgHtml(phs[i].id, false).html;
+        cursor = phs[i].end;
+        i++;
+      }
+    }
+    out += richText(raw.slice(cursor));
+    return out;
   },
 
   /** ============ 视图切换 ============ */
@@ -884,13 +980,13 @@ const App = {
       <div class="paper-filters">
         <label class="mode-label">年份：
           <select class="mode-select" id="paperYearFilter">
-            <option value="">全部年份（${all.length}）</option>
+            <option value="">全部年份</option>
             ${yearOpts.map(y => `<option value="${escapeAttr(y)}"${pf.year === y ? ' selected' : ''}>${escapeHtml(y)} 年（${yearCount[y]}）</option>`).join('')}
           </select>
         </label>
         <label class="mode-label">省份：
           <select class="mode-select" id="paperRegionFilter">
-            <option value="">全部省份（${all.length}）</option>
+            <option value="">全部省份</option>
             ${regionOpts.map(r => `<option value="${escapeAttr(r)}"${pf.region === r ? ' selected' : ''}>${escapeHtml(r)}（${regionCount[r]}）</option>`).join('')}
           </select>
         </label>
