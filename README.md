@@ -123,7 +123,7 @@ git push -u origin main
 │   ├── store.js              数据存储层（IndexedDB，旧 localStorage 自动迁移）
 │   ├── parser.js             题目识别引擎（导入核心）
 │   ├── word.js               Word 读写（docx 解析 / 导出）
-│   ├── adapt.js              改编题（变式改编：本地规则 + 大模型 API）
+│   ├── adapt.js              改编题（变式改编：完整规则交大模型 + API）
 │   ├── importer.js           PDF / DOCX 导入：大模型视觉识别
 │   └── app.js                主应用逻辑
 ├── lib/                      本地化依赖（JSZip / docx / pdf.js / KaTeX / mhchem / mathml2omml）

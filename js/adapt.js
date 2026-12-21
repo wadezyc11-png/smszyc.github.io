@@ -6,9 +6,9 @@
  *  - 七步流程：原题识别与解析 → 核心考查点确定 → 可变因素提取 → 变式方向选择 → 变式题生成 → 独立求解验证 → 关联分析与训练编排
  *  - 四层训练梯度：基础巩固型 / 方法迁移型 / 综合应用型 / 思维拓展型
  *
- * 两种改编方式：
- *  1) 大模型改编：调用 OpenAI 兼容的 /chat/completions 接口（DeepSeek、通义千问、智谱 GLM、Kimi、豆包、OpenAI、SiliconFlow 等）
- *  2) 本地规则方案：不联网，基于关键词规则生成原题分析、变式方向与变式题组设计提纲，并可复制完整指令到任意大模型使用
+ * 改编方式：调用 OpenAI 兼容的 /chat/completions 接口（DeepSeek、通义千问、智谱 GLM、Kimi、豆包、OpenAI、SiliconFlow 等），
+ * 将《高中物理试题变式改编的逻辑与操作流程》的完整规则（六维度 / 六策略 / 七步流程 / 四层次 / 质量控制 / 输出格式）
+ * 作为系统指令交给大模型自行理解并生成变式题组。
  */
 (function () {
   'use strict';
@@ -66,245 +66,6 @@
       baseUrl: '',
       models: [],
     },
-  };
-
-  /** 本地规则知识库：按题干关键词 + 知识点匹配物理模型，生成原题分析、可变因素与变式提纲 */
-  const INFER_RULES = [
-    {
-      id: 'kinematics',
-      re: /匀变速|直线运动|加速度|位移|速度|追及|相遇|刹车|自由落体|竖直上抛|运动图象|x-t|v-t|打点计时器/,
-      model: '匀变速直线运动模型（运动学公式 + 运动图像）',
-      knowledge: ['匀变速直线运动规律', '自由落体与竖直上抛', '追及相遇问题', '运动图像（x-t、v-t）'],
-      laws: ['v = v0 + at', 'x = v0t + ½at²', 'v² − v0² = 2ax', 'Δx = aT²'],
-      methods: ['基本公式法', '逆向思维法', '图像法（v-t 图线下面积表示位移）', '平均速度法'],
-      factors: ['初速度 v0 的大小与方向', '加速度 a 的大小与方向（是否分段变化）', '运动时间 t 与位移 x', '运动性质（匀加速 / 匀减速 / 先减后加）', '是否存在多个运动阶段或追及对象'],
-      dims: ['条件变式', '过程变式', '表征变式'],
-      strategies: ['单变量改变', '正向与逆向转换', '多变量组合'],
-      contexts: ['汽车礼让行人刹车', '高铁进站匀减速', '无人机竖直升降', '田径百米起跑'],
-      pitfalls: ['刹车类问题需先判断停止时间', '追及相遇的临界条件（速度相等时距离取极值）', '位移与路程的区别', '多过程分段与正方向规定'],
-    },
-    {
-      id: 'force',
-      re: /受力|平衡|弹力|摩擦|胡克|弹簧|重力|合成|分解|平行四边形|动态平衡|绳|杆|斜面|悬挂/,
-      model: '共点力平衡模型（受力分析 + 合成与分解）',
-      knowledge: ['受力分析与共点力平衡', '弹力与摩擦力', '力的合成与分解', '动态平衡'],
-      laws: ['平行四边形定则', '正交分解：Fx合 = 0、Fy合 = 0', '胡克定律 F = kx', '滑动摩擦力 f = μN'],
-      methods: ['整体法与隔离法', '正交分解法', '图解法（矢量三角形）', '相似三角形法', '假设法判断弹力 / 摩擦力'],
-      factors: ['接触面粗糙程度（动摩擦因数 μ）', '外力方向（水平 / 斜向 / 竖直）', '物体个数与连接方式（绳、杆、弹簧）', '几何角度（斜面倾角、绳与竖直方向夹角）', '弹簧伸长或压缩状态'],
-      dims: ['条件变式', '情境变式', '模型变式'],
-      strategies: ['条件增加', '临界条件转换', '多变量组合'],
-      contexts: ['晾衣绳挂衣物', '斜面上叠放的课本', '塔吊钢索吊装', '自锁式夹具'],
-      pitfalls: ['静摩擦力的方向与大小范围', '绳、杆弹力方向的区别', '动态平衡中矢量三角形的变化趋势', '整体法使用条件（加速度相同）'],
-    },
-    {
-      id: 'newton',
-      re: /牛顿|板块|传送带|连接体|超重|失重|质量|惯性|单位制|F=ma/,
-      model: '牛顿运动定律模型（受力分析 + 加速度纽带）',
-      knowledge: ['牛顿第二定律', '牛顿第三定律', '超重与失重', '连接体、板块与传送带模型'],
-      laws: ['F合 = ma', '整体法 F合 = (mA + mB)a', '滑动摩擦力 f = μN', '运动学公式与牛顿第二定律联立'],
-      methods: ['整体法与隔离法', '正交分解法', '图像法（a-F、a-1/m 图像）', '临界条件分析法'],
-      factors: ['动摩擦因数 μ', '外力大小与方向（水平 / 沿斜面 / 斜向上）', '质量 m 及连接方式（绳连、接触、板块叠放）', '斜面倾角 θ 或传送带速度', '初始运动状态（静止 / 具有初速度）'],
-      dims: ['条件变式', '过程变式', '模型变式'],
-      strategies: ['单变量改变', '临界条件转换', '多变量组合'],
-      contexts: ['电梯升降时的体重变化', '传送带分拣快递', '冰壶比赛中的滑行', '木块在木板上滑动'],
-      pitfalls: ['“恰好相对滑动”的临界条件', '摩擦力方向随相对运动改变的判断', '整体法只适用于加速度相同的物体', '区分系统内力与外力'],
-    },
-    {
-      id: 'projectile',
-      re: /平抛|斜抛|抛体|曲线运动|运动的合成|斜面.*平抛|速度偏向角|渡河|关联速度/,
-      model: '抛体运动模型（水平匀速 + 竖直自由落体）',
-      knowledge: ['平抛运动规律', '运动的合成与分解', '斜面平抛问题', '小船渡河与关联速度'],
-      laws: ['x = v0t', 'y = ½gt²', 'vy = gt', 'tanθ = vy/v0 = gt/v0', 'tanα = y/x'],
-      methods: ['分解法（水平 + 竖直）', '斜面分解法', '轨迹方程法', '逆向思维（斜抛 → 平抛）'],
-      factors: ['初速度 v0', '抛出点高度 h', '斜面倾角 θ 或落点位置', '重力加速度 g（是否星球表面）', '抛出方向（水平 / 斜向上 / 斜向下）'],
-      dims: ['条件变式', '情境变式', '设问变式'],
-      strategies: ['单变量改变', '正向与逆向转换', '条件删减'],
-      contexts: ['投掷飞镖', '无人机空投物资', '滑雪运动员跃出斜面', '排球平击发球'],
-      pitfalls: ['速度偏向角与位移偏向角关系 tanθ = 2tanα', '落点在斜面上时时间由斜面倾角决定', '两分运动独立且等时', '合速度与分速度的矢量关系'],
-    },
-    {
-      id: 'circular',
-      re: /圆周|向心|圆锥摆|转弯|轨道|离心|脱水|拱桥/,
-      model: '圆周运动模型（向心力来源分析 + 临界条件）',
-      knowledge: ['匀速圆周运动', '向心力与向心加速度', '竖直平面内圆周运动', '圆锥摆与转弯问题'],
-      laws: ['v = ωr', 'an = v²/r = ω²r = (4π²/T²)r', 'F向 = mv²/r', '轻绳最高点临界速度 v = √(gR)'],
-      methods: ['向心力来源分析法', '临界条件分析法', '与机械能守恒联立'],
-      factors: ['轨道半径 r', '角速度 ω / 线速度 v', '绳或杆的约束（轻绳 / 轻杆）', '重力与支持力的方向', '摩擦因数（水平转盘）'],
-      dims: ['条件变式', '过程变式', '模型变式'],
-      strategies: ['临界条件转换', '单变量改变', '条件增加'],
-      contexts: ['汽车过凸形拱桥', '过山车竖直圆轨道', '旋转餐桌上的餐盘', '洗衣机脱水筒'],
-      pitfalls: ['轻绳最高点 v ≥ √(gR)，轻杆最高点 v ≥ 0', '向心力是效果力，不是独立性质的力', '变速圆周运动合外力不指向圆心', '静摩擦力提供向心力的临界'],
-    },
-    {
-      id: 'gravity',
-      re: /万有引力|卫星|天体|开普勒|宇宙速度|变轨|双星|黑洞|空间站|引力/,
-      model: '万有引力与天体运动模型（万有引力提供向心力）',
-      knowledge: ['开普勒行星运动定律', '万有引力定律', '天体质量与密度估算', '卫星运行与变轨', '双星与多星问题'],
-      laws: ['F = GMm/r²', 'GMm/r² = mv²/r = mω²r = m(4π²/T²)r', 'GM = gR²', 'ρ = 3π/(GT²)（近地环绕）'],
-      methods: ['万有引力提供向心力列方程', '黄金代换 GM = gR²', '比值法', '变轨模型（高轨低速大周期）'],
-      factors: ['轨道半径 r（或运行高度 h）', '中心天体质量 M 与半径 R', '环绕天体质量 m（常约去）', '轨道类型（圆 / 椭圆、赤道 / 极地）', '变轨点（点火加速 / 减速）'],
-      dims: ['条件变式', '情境变式', '设问变式'],
-      strategies: ['单变量改变', '正向与逆向转换', '多变量组合'],
-      contexts: ['空间站组合体对接', '嫦娥探月变轨', '北斗卫星导航', '火星探测器着陆'],
-      pitfalls: ['“高轨低速大周期”的适用条件', '中心天体质量与环绕天体质量混淆', '变轨时速度突变但机械能变化', '近地卫星与同步卫星参量比较'],
-    },
-    {
-      id: 'energy',
-      re: /动能|势能|机械能|功率|机车启动|能量守恒|功能关系|做功|克服摩擦/,
-      model: '功能关系模型（动能定理 + 机械能守恒 + 能量守恒）',
-      knowledge: ['功与功率', '动能定理', '机械能守恒定律', '功能关系与能量守恒'],
-      laws: ['W合 = ΔEk = ½mv² − ½mv0²', 'W = Fx cosα', 'P = W/t = Fv', 'E1 = E2（机械能守恒）', 'Q = f·Δs相对'],
-      methods: ['动能定理（不涉及时间时优先）', '机械能守恒条件判断', '功能关系 / 能量守恒多角度求解', '图像法（F-x 面积、P-t 面积）'],
-      factors: ['力的大小与方向（是否为变力）', '位移与高度差', '动摩擦因数与相对位移', '初末速度（初始状态）', '功率恒定还是牵引力恒定'],
-      dims: ['过程变式', '条件变式', '模型变式'],
-      strategies: ['单变量改变', '条件删减', '多变量组合'],
-      contexts: ['新能源汽车加速测试', '蹦极与弹性绳', '滑雪道下滑', '风力发电机组'],
-      pitfalls: ['变力做功不能直接用 W = Fx', '摩擦生热用相对位移 Q = f·d相对', '机械能守恒条件（只有重力 / 弹力做功）', '机车启动两种方式的区别'],
-    },
-    {
-      id: 'momentum',
-      re: /动量|冲量|碰撞|反冲|人船|爆炸|火箭/,
-      model: '动量守恒模型（系统受力分析与过程分析）',
-      knowledge: ['动量与冲量', '动量定理', '动量守恒定律', '碰撞与反冲'],
-      laws: ['I = FΔt = Δp', 'p = mv', 'm1v1 + m2v2 = m1v1′ + m2v2′', 'Ek = p²/(2m)'],
-      methods: ['动量定理全过程法', '动量守恒列式（规定正方向）', '弹性碰撞 / 非弹性碰撞分类讨论', '临界条件（共速）'],
-      factors: ['物体质量比 m1 : m2', '初速度大小与方向', '碰撞类型（弹性 / 非弹性 / 完全非弹性）', '是否受外力（地面光滑 / 有摩擦）', '作用时间 Δt'],
-      dims: ['条件变式', '过程变式', '模型变式'],
-      strategies: ['正向与逆向转换', '临界条件转换', '条件增加'],
-      contexts: ['冰球撞墙反弹', '空间站对接', '杂技演员摆锤接人', '反冲式喷水装置'],
-      pitfalls: ['动量是矢量，列式前必须规定正方向', '碰撞过程动能不增、动量守恒', '系统动量守恒条件（合外力为零或近似为零）', '弹性碰撞速度交换的条件'],
-    },
-    {
-      id: 'efield',
-      re: /电场|电势|电势能|电势差|电容|库仑|点电荷|带电粒子|等势|电场强度|偏转/,
-      model: '静电场模型（力的性质 + 能的性质两条线索）',
-      knowledge: ['库仑定律', '电场强度与电场线', '电势、电势差与电势能', '电容器', '带电粒子在电场中的加速与偏转'],
-      laws: ['F = kq1q2/r²', 'E = F/q = kQ/r²', 'UAB = WAB/q = φA − φB', 'C = Q/U', 'E = U/d'],
-      methods: ['电场力做功与电势能变化关系', '动能定理处理带电粒子运动', '类平抛分解法', '图像法（φ-x、E-x 图像）'],
-      factors: ['电荷量 q 的正负与大小', '电场方向与强弱（匀强 / 点电荷）', '板间电压 U 与板间距 d', '粒子的初速度与入射方向', '是否考虑重力'],
-      dims: ['条件变式', '情境变式', '过程变式'],
-      strategies: ['条件增加', '临界条件转换', '单变量改变'],
-      contexts: ['静电除尘', '示波管偏转', '密立根油滴实验', '电容式触摸屏'],
-      pitfalls: ['E 与 φ 无必然联系（场强为零电势不一定为零）', '电场力做正负功与电势能增减的对应', '带电粒子在偏转电场中的类平抛推理', '是否计重力的判断'],
-    },
-    {
-      id: 'circuit',
-      re: /恒定电流|闭合电路|欧姆|电阻|电表|伏安|电动势|内阻|电阻率|电路|小灯泡|滑动变阻器|串并联/,
-      model: '闭合电路欧姆定律模型（电路结构分析 + 电表判断）',
-      knowledge: ['电阻定律', '闭合电路欧姆定律', '电表改装与读数', '伏安特性曲线', '电路动态分析'],
-      laws: ['I = E/(R + r)', 'U = E − Ir', 'R = ρL/S', 'P = UI = I²R', 'E = U + Ir'],
-      methods: ['电路结构简化（串并联判断）', '动态分析“局部 → 整体 → 局部”法', '等效电源法', '图像法（U-I 图线斜率与截距）'],
-      factors: ['电源电动势 E 与内阻 r', '外电阻 R 的大小与变化方式（滑片移动）', '电表内阻与接法（内接 / 外接）', '元件连接方式（串联 / 并联 / 混联）', '是否考虑电表内阻影响'],
-      dims: ['条件变式', '过程变式', '表征变式'],
-      strategies: ['单变量改变', '多变量组合', '正向与逆向转换'],
-      contexts: ['楼道声光控灯', '电动汽车充电桩', '电饭煲加热档位', '多用电表测电阻'],
-      pitfalls: ['动态电路中“串反并同”的适用条件', 'U-I 图像中电源图线与电阻图线交点的含义', '电表改装的量程与内阻计算', '非纯电阻电路不能用欧姆定律'],
-    },
-    {
-      id: 'bfield',
-      re: /磁场|洛伦兹|安培|磁感应强度|质谱仪|回旋加速器|霍尔|左手定则|复合场/,
-      model: '磁场中的力与运动模型（安培力 / 洛伦兹力 + 圆周运动几何关系）',
-      knowledge: ['磁感应强度与磁感线', '安培力', '洛伦兹力', '带电粒子在匀强磁场中的圆周运动', '复合场与科技应用'],
-      laws: ['F = BIL sinθ', 'f = qvB', 'qvB = mv²/r → r = mv/(qB)', 'T = 2πm/(qB)', 't = (θ/2π)T'],
-      methods: ['左手定则判断方向', '找圆心、定半径、求圆心角（几何法）', '临界轨迹与边界分析', '速度选择器 / 质谱仪模型'],
-      factors: ['磁感应强度 B（大小 / 方向）', '粒子电荷量 q、质量 m 与速度 v', '磁场边界形状（直线 / 圆形 / 三角形边界）', '入射方向与入射点位置', '是否叠加电场或重力'],
-      dims: ['情境变式', '条件变式', '过程变式'],
-      strategies: ['临界条件转换', '多变量组合', '条件增加'],
-      contexts: ['质谱仪分离同位素', '回旋加速器加速质子', '磁流体发电机', '电磁流量计'],
-      pitfalls: ['圆心位置的几何确定（速度垂线与弦中垂线交点）', '圆周运动多解问题（周期性、对称性）', '安培力方向与左手定则手势', '洛伦兹力永不做功'],
-    },
-    {
-      id: 'induction',
-      re: /电磁感应|楞次|法拉第|磁通量|切割磁感线|自感|涡流|导体棒|线框|双杆/,
-      model: '电磁感应综合模型（电磁感应定律 + 安培力 + 能量）',
-      knowledge: ['电磁感应现象与楞次定律', '法拉第电磁感应定律', '导体棒切割磁感线', '电磁感应中的电路与图像', '电磁感应中的动力学与能量'],
-      laws: ['E = nΔΦ/Δt', 'E = BLv', 'q = ΔΦ/R总', 'F安 = B²L²v/R总', 'Q = ΔE机'],
-      methods: ['楞次定律“增反减同”判断感应电流方向', '等效电源法（切割导体为电源）', '图像法（Φ-t、E-t、I-t 图像）', '动量定理与微元法'],
-      factors: ['磁感应强度 B 及磁场变化方式（变化 / 恒定）', '导体棒或线框的运动状态（匀速 / 加速 / 自由下落）', '回路总电阻 R', '磁场边界与线框几何尺寸', '电路连接方式（单杆 / 双杆、串并联）'],
-      dims: ['过程变式', '模型变式', '条件变式'],
-      strategies: ['正向与逆向转换', '多变量组合', '条件增加'],
-      contexts: ['磁悬浮列车制动', '无线充电线圈', '金属探测器', '电磁阻尼摆'],
-      pitfalls: ['感应电流方向与电势高低的判断', '动生电动势与感生电动势的成因区分', '电磁感应中电荷量只与 ΔΦ/R 有关', '安培力做功与焦耳热的关系'],
-    },
-    {
-      id: 'ac',
-      re: /交变电流|交流电|变压器|远距离输电|有效值|正弦交流|电感|电容.*交流|输电/,
-      model: '交变电流与变压器模型（有效值 + 理想变压器规律 + 输电损耗）',
-      knowledge: ['交变电流的产生与描述', '有效值', '电感、电容对交变电流的作用', '理想变压器', '远距离输电'],
-      laws: ['e = Em sinωt，Em = nBSω', 'U1/U2 = n1/n2，I1/I2 = n2/n1', 'P入 = P出', 'ΔP = I线²R线，ΔU = I线R线'],
-      methods: ['有效值的“热效应”等效法', '变压器原副线圈关联量分析', '输电线路等效电路图', '图像法（e-t 图像的峰值与周期）'],
-      factors: ['线圈匝数比 n1 : n2', '负载电阻 R（及变化）', '输电电压与输电线电阻 r', '交变电流的频率与峰值', '滑片位置 / 开关通断引起的负载变化'],
-      dims: ['条件变式', '情境变式', '设问变式'],
-      strategies: ['单变量改变', '多变量组合', '正向与逆向转换'],
-      contexts: ['水电站远距离输电', '手机充电器变压器', '小区变电站调压', '理想变压器动态调光'],
-      pitfalls: ['有效值不是平均值，正弦交流 U = Um/√2', '变压器不能改变恒定直流电压', '远距离输电升压降损的因果链', '原副线圈功率与电流的制约关系'],
-    },
-    {
-      id: 'wave',
-      re: /机械振动|简谐|单摆|受迫振动|共振|机械波|波速|波长|波形|波的|干涉|衍射|多普勒/,
-      model: '机械振动与机械波模型（振动图像与波动图像综合）',
-      knowledge: ['简谐运动的特征与图像', '单摆周期公式', '机械波的形成与传播', '波的图像与振动图像', '波的多解与干涉'],
-      laws: ['T = 2π√(L/g)', 'v = λf = λ/T', 'Δx = vΔt', 'x = A sin(ωt + φ)'],
-      methods: ['波形平移法', '“上下坡法”判断振动方向', '振动图像与波动图像对应', '多解问题（周期性、双向性）'],
-      factors: ['振幅 A', '波长 λ 与波速 v（介质决定）', '波的传播方向', '两质点距离（与 λ 的关系）', '起振方向与初始相位'],
-      dims: ['条件变式', '表征变式', '过程变式'],
-      strategies: ['正向与逆向转换', '多变量组合', '临界条件转换'],
-      contexts: ['地震波监测', '超声波彩超', '乐器发声的泛音', '水波槽实验'],
-      pitfalls: ['误把波动图像当作振动图像', '波的传播方向与质点振动方向混淆', '波的多解问题漏解', '发生明显衍射的条件'],
-    },
-    {
-      id: 'optics',
-      re: /光学|光的|折射|全反射|干涉|衍射|偏振|激光|双缝|薄膜|棱镜|折射率|临界角/,
-      model: '光学模型（几何光学光路 + 物理光学干涉衍射规律）',
-      knowledge: ['折射定律与折射率', '全反射', '光的干涉（双缝、薄膜）', '光的衍射与偏振', '光学综合'],
-      laws: ['n = sinθ1/sinθ2', 'n = c/v', 'sinC = 1/n', 'Δx = Lλ/d', 'c = λf'],
-      methods: ['光路图法（法线、入射角、折射角）', '全反射临界条件分析', '双缝干涉条纹间距公式法', '光路可逆与对称性'],
-      factors: ['介质折射率 n', '入射角 θ1（及入射点位置）', '介质界面形状（平行玻璃砖 / 三棱镜 / 半圆柱 / 球形）', '光的频率（颜色）与波长', '缝宽 d、双缝到屏距 L'],
-      dims: ['条件变式', '情境变式', '设问变式'],
-      strategies: ['单变量改变', '临界条件转换', '多变量组合'],
-      contexts: ['光导纤维通信', '雨后彩虹与海市蜃楼', '增透膜镜片', '水面油膜与肥皂泡色彩'],
-      pitfalls: ['光从光密介质到光疏介质才可能发生全反射', '折射角与入射角的对应关系', '条纹间距公式中各量单位', '频率由光源决定，进入介质后传播速度与波长变化'],
-    },
-    {
-      id: 'thermal',
-      re: /分子动理论|内能|热力学|理想气体|气体|固体|液体|压强|温度|油膜|布朗|阿伏伽德罗|热机|气缸/,
-      model: '热学模型（理想气体状态方程 + 热力学第一定律 + 分子动理论）',
-      knowledge: ['分子动理论与阿伏伽德罗常数', '固体、液体与气体', '理想气体状态方程', '热力学定律'],
-      laws: ['pV/T = C', 'pV = nRT', 'ΔU = W + Q', 'N = (m/M)N_A', 'd = V/S（油膜法）'],
-      methods: ['气体实验定律“三状态量”分析法', '活塞 / 液柱受力平衡求压强', '热力学第一定律符号法则', '微观量估算'],
-      factors: ['气体温度 T', '气体体积 V（活塞位移 / 液柱高度）', '压强 p（大气压、悬挂物块等）', '气缸放置方式（水平 / 竖直 / 倾斜）', '吸放热与做功情况'],
-      dims: ['条件变式', '过程变式', '模型变式'],
-      strategies: ['单变量改变', '多变量组合', '正向与逆向转换'],
-      contexts: ['打气筒充气', '压紧的矿泉水瓶', '中药蒸煮锅', '热机循环'],
-      pitfalls: ['气体压强与活塞受力平衡的确定', '热力学第一定律中各量正负号', '气缸倒置或倾斜时压强的求法', '气体分子模型与固液分子模型的区别'],
-    },
-    {
-      id: 'atomic',
-      re: /原子|光电效应|能级|跃迁|光谱|波粒二象性|康普顿|德布罗意|核反应|衰变|半衰期|核裂变|核聚变|放射性|结合能/,
-      model: '原子物理模型（量子化能级 + 光电效应 + 核反应与质能方程）',
-      knowledge: ['能量量子化与光电效应', '原子结构与能级跃迁', '原子核的衰变与半衰期', '核反应与核能'],
-      laws: ['E = hν', 'Ek = hν − W0', 'En = E1/n²', 'ΔE = Δmc²', 'N = N0(1/2)^(t/T)'],
-      methods: ['光电效应方程与图像法（Ek-ν 图像）', '能级跃迁光子能量与光谱线条数计算', '核反应方程守恒（质量数、电荷数）', '半衰期统计规律'],
-      factors: ['入射光频率 ν 与光强', '金属逸出功 W0（材料）', '能级序数 n', '衰变时间 t 与半衰期 T', '核反应类型（α / β 衰变、裂变、聚变）'],
-      dims: ['条件变式', '情境变式', '设问变式'],
-      strategies: ['单变量改变', '正向与逆向转换', '多变量组合'],
-      contexts: ['光电管与光电计数器', '氢原子光谱', '碳-14 考古测年', '核电站与“人造太阳”'],
-      pitfalls: ['光强影响饱和电流、频率影响最大初动能', '能级跃迁吸收 / 辐射光子能量等于两能级差', 'β 衰变的实质是中子转化为质子和电子', '核反应方程的质量数与电荷数守恒'],
-    },
-  ];
-
-  const DEFAULT_RULE = {
-    id: 'generic',
-    re: null,
-    model: '原题物理模型（按题干情境抽象研究对象与物理过程）',
-    knowledge: ['题目涉及的核心物理概念与规律'],
-    laws: ['根据题设条件选择对应物理规律列式'],
-    methods: ['受力 / 过程分析', '守恒思想', '图像法', '等效法'],
-    factors: ['已知物理量的大小', '物理量的方向或正负号', '情境条件与几何关系', '研究对象的质量 / 电荷量等属性', '过程分界点与临界状态'],
-    dims: ['条件变式', '情境变式', '设问变式', '表征变式'],
-    strategies: ['单变量改变', '多变量组合', '条件增加'],
-    contexts: ['体育运动', '现代科技', '日常生活', '航天航海'],
-    pitfalls: ['隐含条件与临界条件', '正方向与矢量符号', '多过程的分段处理'],
   };
 
   /** 发送给大模型的系统指令：完整承载《高中物理试题变式改编的逻辑与操作流程》的方法论与输出约束 */
@@ -385,7 +146,7 @@
     state: {
       active: false,
       q: null,
-      opts: { mode: 'ai', dimensions: [], strategy: '自动选择', level: '自动选择', count: 2, extra: '' },
+      opts: { dimensions: [], strategy: '自动选择', level: '自动选择', count: 2, extra: '' },
       config: Object.assign({}, DEFAULT_CONFIG),
       result: null,
       rawText: '',
@@ -481,7 +242,6 @@
       st._cancelled = false;
       st.saved = new Set();
       st.opts = {
-        mode: st.config.apiKey ? 'ai' : 'local',
         dimensions: [],
         strategy: '自动选择',
         level: '自动选择',
@@ -583,18 +343,11 @@
           <span>${escapeHtml(d)}</span>
         </label>`
       ).join('');
-      const modeHint = o.mode === 'ai'
-        ? '将把原题与改编要求发送给你选择的大模型服务商，由模型按「七步流程」返回完整变式题组（含答案与解析），可直接加入题库。API Key 仅保存在本机浏览器。'
-        : '不联网、不消耗 API 额度：依据内置物理模型规则生成原题分析、变式方向与每道变式的设计提纲；可复制完整指令到任意大模型，或按提纲自行命题。';
-      const btnText = st.loading ? '生成中…' : (o.mode === 'ai' ? '调用大模型生成变式题组' : '生成变式改编方案');
+      const btnText = st.loading ? '生成中…' : '用大模型生成改编题';
       const disabled = st.loading ? ' disabled' : '';
       return `<div class="adapt-form">
         <div class="adapt-section-title">改编设置</div>
-        <div class="adapt-mode-row">
-          <label class="adapt-radio"><input type="radio" name="adaptMode" value="ai"${o.mode === 'ai' ? ' checked' : ''}><span>大模型改编（OpenAI 兼容 API）</span></label>
-          <label class="adapt-radio"><input type="radio" name="adaptMode" value="local"${o.mode === 'local' ? ' checked' : ''}><span>本地规则方案（不联网）</span></label>
-        </div>
-        <p class="adapt-hint" id="adaptModeHint">${escapeHtml(modeHint)}</p>
+        <p class="adapt-hint">将把原题、改编要求与《高中物理试题变式改编的逻辑与操作流程》的完整改编规则（<b>六大维度 · 六种策略 · 七步流程 · 四层训练梯度 · 质量控制与 JSON 输出格式</b>）发送给所选大模型，由模型自行理解规则后生成完整变式题组（含答案与解析）；API Key 仅保存在本机浏览器。</p>
 
         <div class="adapt-field">
           <span class="adapt-field-label">变式维度（可多选，不选则自动匹配）</span>
@@ -618,7 +371,7 @@
           <textarea id="adaptExtra" rows="2" placeholder="如：侧重临界条件讨论；情境贴近生活或科技前沿；难度略高于原题；选择题设为多选题">${escapeHtml(o.extra || '')}</textarea>
         </label>
 
-        <div class="adapt-api${o.mode === 'ai' ? '' : ' hidden'}" id="adaptApiBox">
+        <div class="adapt-api" id="adaptApiBox">
           <div class="adapt-api-head">
             <span>大模型接口设置</span>
             <span class="adapt-api-msg" id="adaptApiMsg"></span>
@@ -689,10 +442,9 @@
         </div>`;
       }
       if (st.error) {
-        html += `<div class="adapt-error">
+        html += `        <div class="adapt-error">
           <div class="adapt-error-title">生成失败</div>
           <div class="adapt-error-msg">${escapeHtml(st.error)}</div>
-          ${st.errorCode === 'NO_KEY' ? '<div class="adapt-error-actions"><button type="button" class="btn sm" data-adapt-action="use-local">没有 API Key？改用本地规则生成改编方案</button></div>' : ''}
         </div>`;
       }
       if (st.rawText) {
@@ -706,12 +458,11 @@
         return html;
       }
 
-      const isLocal = !!res.local;
       const variants = res.variants || [];
       const total = variants.length;
       const savedCount = st.saved ? st.saved.size : 0;
       const headActions = [];
-      if (!isLocal && total) {
+      if (total) {
         headActions.push(`<button type="button" class="btn sm" data-adapt-action="save-all"${savedCount >= total ? ' disabled' : ''}>${savedCount >= total ? '已全部加入改编题库 ✓' : (savedCount ? `全部加入改编题库（余 ${total - savedCount} 道）` : '全部加入改编题库')}</button>`);
       }
       headActions.push('<button type="button" class="btn sm" data-adapt-action="copy-result">复制结果</button>');
@@ -719,8 +470,8 @@
       html += `<div class="adapt-result">
         <div class="adapt-result-head">
           <div class="adapt-result-title">
-            <strong>${isLocal ? '本地规则改编方案' : '变式题组'}</strong>
-            <span class="adapt-model-tag">${escapeHtml(isLocal ? '本地规则（未调用大模型）' : (res.model || st.modelLabel || '大模型'))}</span>
+            <strong>变式题组</strong>
+            <span class="adapt-model-tag">${escapeHtml(res.model || st.modelLabel || '大模型')}</span>
           </div>
           <div class="adapt-result-actions">${headActions.join('')}</div>
         </div>
@@ -742,9 +493,7 @@
       const da = res.direction_analysis || {};
       let dirHtml = '';
       if (da.variable_factors && da.variable_factors.length) {
-        dirHtml += `<div class="adapt-kv-item"><div class="adapt-kv-key">${
-          isLocal ? '可变因素（自动提取）' : '可变因素'
-        }</div><div class="adapt-kv-val"><div class="adapt-pill-row">${this.pills(da.variable_factors)}</div></div></div>`;
+        dirHtml += `<div class="adapt-kv-item"><div class="adapt-kv-key">可变因素</div><div class="adapt-kv-val"><div class="adapt-pill-row">${this.pills(da.variable_factors)}</div></div></div>`;
       }
       if (da.dimensions && da.dimensions.length) {
         dirHtml += `<div class="adapt-kv-item"><div class="adapt-kv-key">推荐变式维度</div><div class="adapt-kv-val"><div class="adapt-pill-row">${this.pills(da.dimensions, 'dim')}</div></div></div>`;
@@ -762,13 +511,8 @@
         <div class="adapt-kv-grid">${dirHtml}</div>`;
 
       // 三、变式题组
-      html += `<div class="adapt-section-title">三、${isLocal ? '变式题组设计提纲' : `变式题组（共 ${total} 题）`}</div>`;
-      if (isLocal) {
-        html += `<div class="adapt-local-note">本地规则方案不生成完整题干与答案，而是按《高中物理试题变式改编的逻辑与操作流程》给出每道变式的改编方向、操作步骤与质量检查要点。可点击下方「复制改编指令」发送给任意大模型生成完整题目，或由教师按提纲直接命题。</div>`;
-        html += (res.outlines || []).map(o => this.outlineHtml(o)).join('');
-      } else {
-        html += variants.map((v, i) => this.variantHtml(v, i, q)).join('');
-      }
+      html += `<div class="adapt-section-title">三、变式题组（共 ${total} 题）</div>`;
+      html += variants.map((v, i) => this.variantHtml(v, i, q)).join('');
 
       // 四、质量检查与训练价值
       const qaItems = [];
@@ -778,22 +522,6 @@
         ${this.kvBlock(qaItems)}`;
       html += `</div>`;
       return html;
-    },
-
-    /** 本地规则方案的单条变式提纲 */
-    outlineHtml(o) {
-      const sugg = (o.suggestions || []).map(s => `<li>${escapeHtml(s)}</li>`).join('');
-      return `<div class="adapt-outline-card">
-        <div class="adapt-outline-head">
-          <span class="variant-title">变式 ${escapeHtml(String(o.number))}</span>
-          <span class="adapt-badge type">${escapeHtml(o.type)}</span>
-          <span class="adapt-badge strategy">${escapeHtml(o.strategy)}</span>
-          <span class="adapt-badge level">${escapeHtml(o.level)}</span>
-          <span class="q-type ${escapeAttr(o.suggestedType)}">${escapeHtml(o.suggestedType)}</span>
-        </div>
-        <p class="adapt-outline-focus">${escapeHtml(o.focus)}</p>
-        <ul class="adapt-outline-list">${sugg}</ul>
-      </div>`;
     },
 
     /** 大模型返回的单道变式题卡片 */
@@ -837,11 +565,6 @@
       const st = this.state;
       if (!st.q || !t) return;
       const o = st.opts;
-      if (t.name === 'adaptMode') {
-        o.mode = t.value === 'local' ? 'local' : 'ai';
-        this.updateModeUI();
-        return;
-      }
       if (t.name === 'adaptDim') {
         const dims = [];
         document.querySelectorAll('#adaptModal input[name="adaptDim"]:checked').forEach(cb => dims.push(cb.value));
@@ -897,21 +620,6 @@
       if (dl) dl.innerHTML = (preset.models || []).map(m => `<option value="${escapeAttr(m)}"></option>`).join('');
     },
 
-    updateModeUI() {
-      const st = this.state;
-      const o = st.opts;
-      const box = document.getElementById('adaptApiBox');
-      if (box) box.classList.toggle('hidden', o.mode !== 'ai');
-      const hint = document.getElementById('adaptModeHint');
-      if (hint) {
-        hint.textContent = o.mode === 'ai'
-          ? '将把原题与改编要求发送给你选择的大模型服务商，由模型按「七步流程」返回完整变式题组（含答案与解析），可直接加入题库。API Key 仅保存在本机浏览器。'
-          : '不联网、不消耗 API 额度：依据内置物理模型规则生成原题分析、变式方向与每道变式的设计提纲；可复制完整指令到任意大模型，或按提纲自行命题。';
-      }
-      const btn = document.getElementById('btnAdaptGenerate');
-      if (btn && !st.loading) btn.textContent = o.mode === 'ai' ? '调用大模型生成变式题组' : '生成变式改编方案';
-    },
-
     updateApiMsg() {
       const el = document.getElementById('adaptApiMsg');
       if (!el) return;
@@ -929,8 +637,6 @@
     collectOpts() {
       const st = this.state;
       const o = st.opts;
-      const modeEl = document.querySelector('#adaptModal input[name="adaptMode"]:checked');
-      if (modeEl) o.mode = modeEl.value === 'local' ? 'local' : 'ai';
       const dims = [];
       document.querySelectorAll('#adaptModal input[name="adaptDim"]:checked').forEach(cb => dims.push(cb.value));
       o.dimensions = dims;
@@ -943,7 +649,6 @@
       const extraEl = document.getElementById('adaptExtra');
       if (extraEl) o.extra = extraEl.value;
       return {
-        mode: o.mode,
         dimensions: o.dimensions.slice(),
         strategy: o.strategy,
         level: o.level,
@@ -962,12 +667,6 @@
         case 'copy-result': await this.copyResult(btn); break;
         case 'save': await this.saveVariant(Number(btn.dataset.idx)); break;
         case 'save-all': await this.saveAll(); break;
-        case 'use-local':
-          this.state.opts.mode = 'local';
-          this.state.error = '';
-          this.state.errorCode = '';
-          this.render();
-          break;
         case 'clear-key': {
           this.state.config.apiKey = '';
           this.saveConfig();
@@ -1001,16 +700,9 @@
       st.result = null;
       st.saved = new Set();
 
-      if (opts.mode === 'local') {
-        st.modelLabel = '本地规则';
-        st.result = this.localPlan(q, opts);
-        this.render();
-        return;
-      }
-
       const cfg = st.config;
       if (!cfg.apiKey) {
-        st.error = '尚未填写 API Key。请在下方「大模型接口设置」中选择服务商并粘贴对应的 API Key（仅保存在本机浏览器），或切换到「本地规则方案」不联网生成改编方案。';
+        st.error = '尚未填写 API Key。请先在下方「大模型接口设置」中粘贴对应的 API Key（仅保存在本机浏览器）；也可点「复制改编指令」把原题与完整改编规则复制到任意大模型网页端使用。';
         st.errorCode = 'NO_KEY';
         this.render();
         const keyInput = document.getElementById('adaptApiKey');
@@ -1194,7 +886,7 @@
       return String(content);
     },
 
-    /** 组装对话消息：系统提示承载完整改编方法论，用户消息给出原题与本次改编要求 */
+    /** 组装对话消息：系统提示承载完整改编规则，用户消息给出原题与本次改编要求 */
     buildMessages(q, opts) {
       const images = (q.images || []).map(img => img.id).filter(Boolean);
       const payload = {
@@ -1214,6 +906,7 @@
       const levelText = opts.level && opts.level !== '自动选择' ? opts.level : '自动选择（按由易到难的四层梯度编排）';
       const lines = [];
       lines.push('请对下面这道高中物理原题进行变式改编，并严格按照系统指令中的 JSON 结构输出。');
+      lines.push('系统指令已给出完整改编规则（指导思想、七步流程、六大变式维度、六种改编策略、四层训练梯度、质量控制与输出格式），请自行理解并严格遵守，按规则完成原题解析、变式方向选择与变式题组设计；本次改编要求的维度 / 策略 / 层次 / 数量为硬性约束。');
       lines.push('');
       lines.push('【原题信息（JSON）】');
       lines.push(JSON.stringify(payload, null, 1));
@@ -1518,122 +1211,6 @@
       };
     },
 
-    /** ============ 本地规则方案（不联网） ============ */
-    matchRule(q) {
-      const text = [(q.stem || ''), (q.options || []).join(' '), (q.topics || []).join(' ')].join(' ');
-      let best = DEFAULT_RULE;
-      let bestScore = 0;
-      INFER_RULES.forEach(rule => {
-        const m = text.match(new RegExp(rule.re.source, 'g'));
-        const score = m ? m.length : 0;
-        if (score > bestScore) {
-          bestScore = score;
-          best = rule;
-        }
-      });
-      return best;
-    },
-
-    levelFor(dim, idx) {
-      const map = {
-        '条件变式': '基础巩固型',
-        '情境变式': '方法迁移型',
-        '表征变式': '方法迁移型',
-        '过程变式': '综合应用型',
-        '设问变式': '综合应用型',
-        '模型变式': '思维拓展型',
-      };
-      return map[dim] || VARIANT_LEVELS[Math.min(idx, VARIANT_LEVELS.length - 1)];
-    },
-
-    trainingGoalFor(level, rule) {
-      switch (level) {
-        case '基础巩固型': return `巩固「${rule.knowledge[0]}」的基本规律与公式应用`;
-        case '方法迁移型': return `将「${rule.methods[0]}」迁移到新情境中解决问题`;
-        case '综合应用型': return `综合运用${rule.knowledge.slice(0, 2).join('与')}分析多过程问题`;
-        default: return `在「${rule.model.split('（')[0]}」基础上进行模型转换与拓展推理`;
-      }
-    },
-
-    localPlan(q, opts) {
-      const rule = this.matchRule(q);
-      const count = Math.max(1, Math.min(4, Number(opts.count) || 2));
-      const dimsSel = opts.dimensions && opts.dimensions.length ? opts.dimensions.slice() : rule.dims.slice();
-      const strategyFixed = opts.strategy && opts.strategy !== '自动选择' ? opts.strategy : '';
-      const levelFixed = opts.level && opts.level !== '自动选择' ? opts.level : '';
-
-      const outlines = [];
-      for (let i = 0; i < count; i++) {
-        const dim = dimsSel[i % dimsSel.length];
-        const strategy = strategyFixed || rule.strategies[i % rule.strategies.length];
-        const level = levelFixed || this.levelFor(dim, i);
-        const factor = rule.factors[i % rule.factors.length];
-        const context = rule.contexts[i % rule.contexts.length];
-        const pitfall = rule.pitfalls[i % rule.pitfalls.length];
-        const knowledge = rule.knowledge[i % rule.knowledge.length];
-        const suggestedType = dim === '模型变式' && (q.type === '单选题' || q.type === '多选题')
-          ? '计算题'
-          : (q.type || '计算题');
-        const dimAction = dim === '设问变式'
-          ? '改变设问目标与角度（如由求速度改为求时间、位移、能量或条件范围，或由正向求解改为逆向推理）'
-          : dim === '表征变式'
-            ? '更换表征方式（将文字条件改写为图像 / 表格 / 函数关系，或反过来用文字表达图像信息）'
-            : dim === '模型变式'
-              ? `将原模型转换为相近模型（如 ${rule.model.split('（')[0]} 的变式结构）`
-              : dim === '过程变式'
-                ? '增加或删减运动阶段、改变过程顺序，或由单程改为往复 / 循环过程'
-                : dim === '情境变式'
-                  ? `更换为「${context}」等真实情境，保持物理模型与核心规律不变`
-                  : '调整已知量的大小、方向或增减条件，必要时转化为临界条件';
-        const focus = `围绕「${knowledge}」，${dimAction}；具体可改变「${factor}」，保留原题「${rule.model.split('（')[0]}」的核心结构，并针对易错点「${pitfall}」设置辨析或讨论。`;
-        const suggestions = [
-          `可改变的因素：${factor}（保留其余条件与原题模型，明确写出“改变了什么、保留了什么”）`,
-          `情境 / 设问建议：${context}；${dimAction}`,
-          `设问与题型建议：保持或调整为「${suggestedType}」；选择题需设置 4 个有区分度的选项，计算题需给出完整分步解析`,
-          `质量检查重点：${pitfall}；逐一核查物理合理性、条件充分性、答案唯一性、是否需要分类讨论`,
-          `训练目标：${this.trainingGoalFor(level, rule)}`,
-        ];
-        outlines.push({
-          number: i + 1,
-          type: dim,
-          strategy: strategy,
-          level: level,
-          suggestedType: suggestedType,
-          focus: focus,
-          suggestions: suggestions,
-        });
-      }
-
-      const usedStrategies = unique(outlines.map(o => o.strategy));
-      const coreTopics = (q.topics && q.topics.length) ? q.topics.join('、') : rule.knowledge[0];
-
-      return {
-        local: true,
-        model: '本地规则',
-        original_analysis: {
-          core_knowledge: coreTopics,
-          core_model: rule.model,
-          core_laws: rule.laws.slice(),
-          key_conditions: [
-            '题干已知量及几何关系（需在原题中逐项标出）',
-            '隐含 / 临界条件：' + rule.pitfalls[0],
-          ],
-          key_method: rule.methods.join('、'),
-        },
-        direction_analysis: {
-          variable_factors: rule.factors.slice(),
-          dimensions: unique(outlines.map(o => o.type)),
-          strategies: usedStrategies,
-          reason: `将原题归入「${rule.model}」，围绕${rule.knowledge.slice(0, 2).join('、')}提取可变因素；优先选择最易引起过程变化、最能暴露易错点（${rule.pitfalls[0]}）的方向进行改编，遵循“以原题为基础、以核心知识为主线、以定向变化为手段、以物理逻辑为约束、以能力发展为目标”的原则。`,
-          training_goal: `通过${unique(outlines.map(o => o.type)).join('、')}等变式，促进${rule.knowledge.slice(0, 2).join('、')}的理解与迁移，训练${rule.methods.slice(0, 2).join('、')}等方法，提升模型建构与推理论证能力。`,
-        },
-        outlines: outlines,
-        variants: [],
-        quality_summary: `本方案为本地规则生成的改编设计提纲，尚未生成完整题干、答案与解析，使用前需补全并逐项核查：物理情境是否真实合理、条件是否充分且无矛盾、隐含条件是否明确、规律适用条件是否满足、计算是否正确、答案是否唯一、是否遗漏分类讨论。本组建议重点检查：${rule.pitfalls.slice(0, 3).join('；')}。`,
-        training_summary: `建议按「基础巩固型 → 方法迁移型 → 综合应用型 → 思维拓展型」的梯度使用：先以原题作对照，再用条件变式巩固规律、用情境 / 表征变式促进迁移、用过程 / 模型变式提升综合应用能力，最后用设问变式进行逆向推理与拓展。可复制下方「改编指令」发送给大模型生成完整题目，或按提纲自行命题。`,
-      };
-    },
-
     /** ============ 复制 ============ */
     async copyPrompt(btn) {
       const st = this.state;
@@ -1708,28 +1285,18 @@
       if (da.reason) lines.push('选择依据：' + da.reason);
       if (da.training_goal) lines.push('训练目标：' + da.training_goal);
       lines.push('');
-      if (res.local) {
-        lines.push('【三、变式题组设计提纲】');
-        (res.outlines || []).forEach(o => {
-          lines.push('');
-          lines.push(`变式 ${o.number}｜${o.type}｜${o.strategy}｜${o.level}｜建议题型：${o.suggestedType}`);
-          lines.push('改编思路：' + o.focus);
-          (o.suggestions || []).forEach(s => lines.push('- ' + s));
-        });
-      } else {
-        lines.push(`【三、变式题组（共 ${(res.variants || []).length} 题）】`);
-        (res.variants || []).forEach((v, i) => {
-          lines.push('');
-          lines.push(`变式 ${v.number || i + 1}｜${v.type}｜${v.strategy}｜${v.level}｜${v.question_type}`);
-          lines.push(v.stem || '');
-          if (v.options && v.options.length) lines.push(v.options.join('\n'));
-          lines.push('【答案】' + (v.answer || ''));
-          lines.push('【解析】' + (v.analysis || ''));
-          if (v.changed_vs_original) lines.push('【与原题主要区别】' + v.changed_vs_original);
-          if (v.training_goal) lines.push('【训练目标】' + v.training_goal);
-          if (v.quality_check) lines.push('【质量检查】' + v.quality_check);
-        });
-      }
+      lines.push(`【三、变式题组（共 ${(res.variants || []).length} 题）】`);
+      (res.variants || []).forEach((v, i) => {
+        lines.push('');
+        lines.push(`变式 ${v.number || i + 1}｜${v.type}｜${v.strategy}｜${v.level}｜${v.question_type}`);
+        lines.push(v.stem || '');
+        if (v.options && v.options.length) lines.push(v.options.join('\n'));
+        lines.push('【答案】' + (v.answer || ''));
+        lines.push('【解析】' + (v.analysis || ''));
+        if (v.changed_vs_original) lines.push('【与原题主要区别】' + v.changed_vs_original);
+        if (v.training_goal) lines.push('【训练目标】' + v.training_goal);
+        if (v.quality_check) lines.push('【质量检查】' + v.quality_check);
+      });
       lines.push('');
       lines.push('【四、质量检查与训练价值】');
       if (res.quality_summary) lines.push('质量检查：' + res.quality_summary);
