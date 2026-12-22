@@ -310,6 +310,262 @@ function buildRuns(text, images, docxNs, textOpts) {
   return runs;
 }
 
+/** ============ 多图题横向排版（Word 单行无边框表格）============ */
+
+/** 多图题中图片之间的短标签，如「（图a）」「图甲」「(b)」；空串也算（与网页端 App.isImgLabel 规则一致） */
+function isImageRowLabel(s) {
+  const t = String(s || '').replace(/\s+/g, '');
+  if (!t) return true;
+  if (t.length > 6) return false;
+  return /^[（(]?图?[a-zA-Z0-9甲乙丙丁戊己庚辛壬癸]{1,2}[)）]?$/.test(t);
+}
+
+/**
+ * 把题干拆成「文字块 / 横向图片行」：连续 ≥2 张图、相邻图片之间只有短标签（或空）时合并为一行
+ * @param {string} text 题干
+ * @returns {Array<{type:'text',text:string}|{type:'row',items:Array<{id:string,label:string}>}>}
+ */
+function splitImageRowBlocks(text) {
+  const raw = String(text == null ? '' : text);
+  const re = /\[\[(IMG:\d+)\]\]/g;
+  const phs = [];
+  let m;
+  while ((m = re.exec(raw))) phs.push({ start: m.index, end: m.index + m[0].length, id: m[1] });
+  if (phs.length < 2) return [{ type: 'text', text: raw }];
+
+  const blocks = [];
+  let cursor = 0;
+  let i = 0;
+  let found = false;
+  while (i < phs.length) {
+    let j = i;
+    const gapLabels = [];
+    while (j + 1 < phs.length) {
+      const gap = raw.slice(phs[j].end, phs[j + 1].start);
+      if (!isImageRowLabel(gap)) break;
+      gapLabels.push(gap.replace(/\s+/g, ''));
+      j++;
+    }
+    const count = j - i + 1;
+    if (count >= 2) {
+      const rest = raw.slice(phs[j].end);
+      const tm = rest.match(/^[ \t]*\n?[ \t]*([^\n]{1,8})(\n|$)/);
+      let tailLabel = '';
+      let tailEnd = phs[j].end;
+      if (tm && tm[1].trim() && isImageRowLabel(tm[1])) {
+        tailLabel = tm[1].replace(/\s+/g, '');
+        tailEnd = phs[j].end + tm[0].length;
+      }
+      if (phs[i].start > cursor) blocks.push({ type: 'text', text: raw.slice(cursor, phs[i].start) });
+      const items = [];
+      for (let k = i; k <= j; k++) items.push({ id: phs[k].id, label: k < j ? gapLabels[k - i] : tailLabel });
+      blocks.push({ type: 'row', items });
+      cursor = tailEnd;
+      i = j + 1;
+      found = true;
+    } else {
+      i++;
+    }
+  }
+  if (!found) return [{ type: 'text', text: raw }];
+  if (cursor < raw.length) blocks.push({ type: 'text', text: raw.slice(cursor) });
+  return blocks;
+}
+
+/**
+ * 把一组图片（含图下标签）排成 Word 单行无边框表格：各行图片等高、列宽按图片宽高比分配
+ * @param {Array<{id:string,label:string}>} items
+ * @param {Array} images 题目图片 [{id,data,w}]
+ * @param {object} docxNs docx 命名空间
+ * @param {object} labelTextOpts 标签文字样式
+ */
+function buildImageRowTable(items, images, docxNs, labelTextOpts) {
+  const { Table, TableRow, TableCell, Paragraph, TextRun, ImageRun, WidthType, BorderStyle, VerticalAlign, AlignmentType, TableLayoutType } = docxNs;
+  if (!Table || !TableRow || !TableCell || !ImageRun || !items || items.length < 2) return null;
+  const infos = items.map(it => {
+    const img = (images || []).find(x => x.id === it.id);
+    if (!img || !img.data) return null;
+    const buf = dataUriToArrayBuffer(img.data);
+    if (!buf) return null;
+    const mime = img.data.slice(5, img.data.indexOf(';'));
+    const type = mime.includes('png') ? 'png' : mime.includes('jpeg') ? 'jpg' : 'png';
+    const size = getImageSize(img.data);
+    const ar = Math.max(0.35, Math.min(4, size.w / Math.max(size.h, 1)));
+    // 原卷显示宽度（cm→px，96dpi），与网页端 imgNaturalWidth 一致：至少 56px，无 w 按 110px
+    const natW = img.w ? Math.max(56, Math.round(img.w / 2.54 * 96)) : 110;
+    return { buf, type, ar, natW, label: it.label || '' };
+  });
+  if (infos.some(x => !x)) return null;
+
+  // A4 + 默认页边距（1440 twips）时正文宽 9026 twips（≈601.7px）
+  const TABLE_W = 9026;
+  const CELL_MARGIN = 57;      // 单元格左右边距（twips，0.1cm），用做图与图之间的间隙
+  const MAX_H_PX = 112;        // 图片统一最大高度（px，约 2.96cm）
+  const arSum = infos.reduce((a, x) => a + x.ar, 0);
+  // 每列宽度按宽高比分配，减去单元格边距后所有图片可得同一高度
+  const fitH = Math.floor((TABLE_W - CELL_MARGIN * 2 * infos.length) / 15 / arSum);
+  // 自适应：按原卷图片宽度总和换算等高高度，避免原卷小图被拉伸得过大
+  const natSum = infos.reduce((a, x) => a + x.natW, 0);
+  const naturalH = Math.floor(natSum / Math.max(arSum, 0.001));
+  const hpx = Math.max(24, Math.min(MAX_H_PX, fitH, naturalH));
+
+  const colWidths = [];
+  let sumW = 0;
+  infos.forEach((x, idx) => {
+    let cw;
+    if (idx === infos.length - 1) cw = TABLE_W - sumW;
+    else { cw = Math.round(TABLE_W * x.ar / arSum); sumW += cw; }
+    colWidths.push(cw);
+  });
+
+  const none = { style: BorderStyle.NONE, size: 0, color: 'FFFFFF' };
+  const noBorders = { top: none, bottom: none, left: none, right: none };
+
+  const cells = infos.map((x, idx) => {
+    const imgParas = [new Paragraph({
+      alignment: AlignmentType.CENTER,
+      spacing: { before: 0, after: 0, line: 240 },
+      children: [new ImageRun({
+        data: x.buf,
+        transformation: { width: Math.max(1, Math.round(hpx * x.ar)), height: hpx },
+        type: x.type,
+      })],
+    })];
+    const labelParas = x.label ? [new Paragraph({
+      alignment: AlignmentType.CENTER,
+      spacing: { before: 20, after: 0, line: 240 },
+      children: [new TextRun({ text: x.label, ...(labelTextOpts || {}) })],
+    })] : [];
+    const children = imgParas.concat(labelParas);
+    return new TableCell({
+      width: { size: colWidths[idx], type: WidthType.DXA },
+      verticalAlign: VerticalAlign.CENTER,
+      margins: { top: 0, bottom: 0, left: CELL_MARGIN, right: CELL_MARGIN, marginUnitType: WidthType.DXA },
+      borders: noBorders,
+      children,
+    });
+  });
+
+  return new Table({
+    rows: [new TableRow({ cantSplit: true, children: cells })],
+    width: { size: TABLE_W, type: WidthType.DXA },
+    columnWidths: colWidths,
+    layout: TableLayoutType.FIXED,
+    alignment: AlignmentType.CENTER,
+    borders: { top: none, bottom: none, left: none, right: none, insideHorizontal: none, insideVertical: none },
+  });
+}
+
+/** ============ 选项横排判定（一行放得下则横排，否则竖排）============ */
+
+const WORD_CONTENT_PX = 601;   // A4 默认页边距下的正文宽度（px，96dpi）
+const OPTION_INDENT_PX = 15;   // 选项前 4 个半角空格（11pt）
+const OPTION_GAP_PX = 30;      // 选项间分隔的两个全角空格（11pt 下约 29.3px）
+const OPTION_SAFE_PX = 556;    // 允许占用的最大宽度：留约 45px 余量，避免 Word 中西文间距/公式宽度差异导致折行
+
+/** 纯文本宽度粗估（无 DOM 时的降级方案）：全角按 1em、半角按约 0.48em（11pt） */
+function estimateTextPx(s) {
+  let px = 0;
+  for (const ch of String(s)) {
+    if (ch === '\n') return Infinity;
+    const c = ch.codePointAt(0);
+    px += c >= 0x2E80 ? 14.67 : 7.1;
+  }
+  return px;
+}
+
+/** 单个选项宽度粗估（无 DOM 时的降级方案） */
+function estimateOptionWidthPx(opt) {
+  let px = 0;
+  const segs = splitLatexMath(opt);
+  for (const seg of segs) {
+    if (seg.type === 'text') { px += estimateTextPx(seg.value); continue; }
+    if (seg.type === 'display') return Infinity;
+    const plain = String(seg.value)
+      .replace(/\\frac\{([^{}]*)\}\{([^{}]*)\}/g, '$1/$2')
+      .replace(/\\sqrt\{([^{}]*)\}/g, '√$1')
+      .replace(/\\[a-zA-Z]+/g, ' ')
+      .replace(/[{}\\^_&]/g, '')
+      .replace(/\s+/g, '');
+    px += estimateTextPx(plain) + 4;
+  }
+  return px;
+}
+
+/**
+ * 用浏览器实际字体 + KaTeX 测量各选项渲染宽度（px）
+ * 与 Word 的 11pt 宋体/Times New Roman 度量基本一致；公式用 KaTeX 渲染（1.21em）偏保守
+ */
+function measureOptionWidthsPx(options, images) {
+  const canDom = typeof document !== 'undefined' && typeof App !== 'undefined' &&
+    App && typeof App.renderRich === 'function' && typeof App.renderMath === 'function';
+  if (!canDom) return options.map(estimateOptionWidthPx);
+  const host = document.createElement('div');
+  host.style.cssText = 'position:absolute;left:-99999px;top:0;visibility:hidden;white-space:nowrap;font-size:11pt;font-family:"Times New Roman","SimSun",serif;line-height:1;';
+  document.body.appendChild(host);
+  try {
+    const spans = options.map(opt => {
+      const span = document.createElement('span');
+      span.style.cssText = 'display:inline-block;white-space:nowrap;font-size:11pt;';
+      span.innerHTML = App.renderRich(opt, images);
+      host.appendChild(span);
+      return span;
+    });
+    App.renderMath(host);
+    void host.offsetWidth; // 强制布局
+    return spans.map(sp => sp.getBoundingClientRect().width);
+  } finally {
+    host.remove();
+  }
+}
+
+/**
+ * 识别「每个选项就是一张图」的题目（A．[[IMG:0]] …），返回 [{id,label}]
+ * 规则与网页端 App.imageOptionItems 一致；不满足时返回 null
+ */
+function imageOnlyOptionItems(options, images) {
+  const opts = Array.isArray(options) ? options : [];
+  if (opts.length < 2) return null;
+  const imgs = images || [];
+  const re = /\[\[(IMG:\d+)\]\]/g;
+  const items = [];
+  for (const opt of opts) {
+    const s = String(opt == null ? '' : opt);
+    const found = s.match(re) || [];
+    if (found.length !== 1) return null;
+    const label = s.replace(re, '').replace(/\s+/g, ' ').trim();
+    if (label.length > 8) return null;
+    const id = found[0].replace(/^\[\[|\]\]$/g, '');
+    const img = imgs.find(x => x.id === id);
+    if (!img || !img.data) return null;
+    items.push({ id, label });
+  }
+  return items;
+}
+
+/**
+ * 逐题判断选项能否一行横排（返回与 questions 等长的布尔数组）
+ * 条件：2 个及以上选项；无图片/换行/独立公式；按 11pt 渲染后总宽（含缩进与选项间隔）不超过安全宽度
+ */
+async function planOptionsLayout(questions) {
+  const plan = new Array(questions.length).fill(false);
+  try {
+    for (let i = 0; i < questions.length; i++) {
+      const q = questions[i];
+      const opts = q.options || [];
+      if (opts.length < 2) continue;
+      if (opts.some(o => /\[\[IMG:\d+\]\]/.test(o) || /[\n\r]/.test(o) || /\$\$/.test(o))) continue;
+      const widths = measureOptionWidthsPx(opts, q.images);
+      if (widths.some(w => !isFinite(w) || w <= 0 || w > WORD_CONTENT_PX * 0.72)) continue;
+      const total = OPTION_INDENT_PX + widths.reduce((a, b) => a + b, 0) + OPTION_GAP_PX * (opts.length - 1);
+      if (total <= OPTION_SAFE_PX) plan[i] = true;
+    }
+  } catch (e) {
+    // 测量失败时全部退回竖排
+  }
+  return plan;
+}
+
 /**
  * 导出试卷为 .docx
  * @param {object} paper 试卷对象 { title, subtitle, questions, mode }
@@ -329,6 +585,8 @@ async function exportPaperDocx(paper) {
     ? paper.mode
     : (paper.includeAnswer === false ? 'questions' : 'both');
   const questions = paper.questions || [];
+  // 选项横排预判（仅导出试题时用到；需要测宽，先算好）
+  const optionsLayout = await planOptionsLayout(questions);
 
   // 统一版式：正文一律「左对齐」+ 固定 1.5 倍行距 + 统一段间距 + 中文宋体/西文 Times New Roman。
   // 关键：中文 Word 默认「两端对齐」，行内若含 OMML 公式对象，Word 会把剩余宽度摊到各汉字之间，
@@ -355,34 +613,103 @@ async function exportPaperDocx(paper) {
     }));
   }
 
-  /** 题目段落：题号 + 题型 + 题干 + 选项（含图片/公式） */
-  const stemParagraphs = (q, idx) => {
+  /** 题目段落：题号 + 题型 + 题干（多图题横向排版为无边框表格）+ 选项（能横排则横排，否则竖排） */
+  const stemParagraphs = (q, idx, optionsHorizontal) => {
     const out = [];
-    const stemRuns = [];
-    stemRuns.push(new TextRun({ text: `${idx + 1}. `, ...TEXT_BOLD }));
+    const headRuns = [];
+    headRuns.push(new TextRun({ text: `${idx + 1}. `, ...TEXT_BOLD }));
     if (q.type && q.type !== '解答题' && q.type !== '计算题') {
-      stemRuns.push(new TextRun({ text: `（${q.type}）`, ...TEXT_BOLD }));
+      headRuns.push(new TextRun({ text: `（${q.type}）`, ...TEXT_BOLD }));
     }
-    // 题干拆成文字+图片+公式 runs
-    stemRuns.push(...buildRuns(q.stem, q.images, docx, TEXT_BODY));
 
-    out.push(new Paragraph({
-      children: stemRuns,
-      alignment: AlignmentType.LEFT,
-      spacing: { before: 240, after: 80, line: LINE }
-    }));
-
-    // 选项（含图片）
-    (q.options || []).forEach(opt => {
-      out.push(new Paragraph({
-        children: [
-          new TextRun({ text: '    ', ...TEXT_BODY }),
-          ...buildRuns(opt, q.images, docx, TEXT_BODY),
-        ],
-        alignment: AlignmentType.LEFT,
-        spacing: { after: 40, line: LINE }
-      }));
+    const blocks = splitImageRowBlocks(q.stem);
+    const hasRow = blocks.some(b => b.type === 'row');
+    let headUsed = false;
+    blocks.forEach((b, bi) => {
+      if (b.type === 'text') {
+        let t = b.text || '';
+        if (hasRow) {
+          // 横向图片行前后的换行去掉，避免表格上下多出空行
+          if (bi > 0) t = t.replace(/^[ \t]*\n+/, '');
+          if (blocks[bi + 1] && blocks[bi + 1].type === 'row') t = t.replace(/\n+[ \t]*$/, '');
+        }
+        if (!t) return;
+        const children = [];
+        if (!headUsed) { children.push(...headRuns); headUsed = true; }
+        children.push(...buildRuns(t, q.images, docx, TEXT_BODY));
+        out.push(new Paragraph({
+          children,
+          alignment: AlignmentType.LEFT,
+          spacing: out.length === 0
+            ? { before: 240, after: 80, line: LINE }
+            : { before: 60, after: 80, line: LINE }
+        }));
+      } else {
+        if (!headUsed) {
+          out.push(new Paragraph({
+            children: headRuns,
+            alignment: AlignmentType.LEFT,
+            spacing: { before: 240, after: 80, line: LINE }
+          }));
+          headUsed = true;
+        }
+        const table = buildImageRowTable(b.items, q.images, docx, { font: FONT_BODY, size: 18 });
+        if (table) {
+          out.push(table);
+        } else {
+          // 降级：按原样竖排（图 + 标签）
+          const fallback = b.items.map(it => `[[${it.id}]]${it.label ? '\n' + it.label : ''}`).join('\n');
+          out.push(new Paragraph({
+            children: buildRuns(fallback, q.images, docx, TEXT_BODY),
+            alignment: AlignmentType.LEFT,
+            spacing: { before: 60, after: 80, line: LINE }
+          }));
+        }
+      }
     });
+    if (!headUsed) {
+      out.push(new Paragraph({
+        children: headRuns,
+        alignment: AlignmentType.LEFT,
+        spacing: out.length === 0
+          ? { before: 240, after: 80, line: LINE }
+          : { before: 60, after: 80, line: LINE }
+      }));
+    }
+
+    // 选项（含图片）：图片选项排成等高一行的无边框表格；文字/公式短选项一行横排，过长则竖排
+    const options = q.options || [];
+    if (options.length) {
+      const imgItems = imageOnlyOptionItems(options, q.images);
+      const imgTable = imgItems
+        ? buildImageRowTable(imgItems, q.images, docx, { font: FONT_BODY, size: 22 })
+        : null;
+      if (imgTable) {
+        out.push(imgTable);
+      } else if (optionsHorizontal) {
+        const runs = [new TextRun({ text: '    ', ...TEXT_BODY })];
+        options.forEach((opt, oi) => {
+          if (oi > 0) runs.push(new TextRun({ text: '　　', ...TEXT_BODY }));
+          runs.push(...buildRuns(opt, q.images, docx, TEXT_BODY));
+        });
+        out.push(new Paragraph({
+          children: runs,
+          alignment: AlignmentType.LEFT,
+          spacing: { after: 40, line: LINE }
+        }));
+      } else {
+        options.forEach(opt => {
+          out.push(new Paragraph({
+            children: [
+              new TextRun({ text: '    ', ...TEXT_BODY }),
+              ...buildRuns(opt, q.images, docx, TEXT_BODY),
+            ],
+            alignment: AlignmentType.LEFT,
+            spacing: { after: 40, line: LINE }
+          }));
+        });
+      }
+    }
     return out;
   };
 
@@ -419,7 +746,7 @@ async function exportPaperDocx(paper) {
     });
   } else {
     questions.forEach((q, idx) => {
-      children.push(...stemParagraphs(q, idx));
+      children.push(...stemParagraphs(q, idx, optionsLayout[idx]));
       if (mode === 'both') children.push(...answerParagraphs(q, idx, false));
     });
   }

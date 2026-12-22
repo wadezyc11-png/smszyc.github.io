@@ -314,7 +314,7 @@
             <span class="q-id">#${escapeHtml(String(q.id || '').replace('#', ''))}</span>
           </div>
           <div class="adapt-original-stem">${App.renderRich(q.stem || '', q.images)}</div>
-          ${q.options && q.options.length ? `<div class="q-options">${q.options.map(o => `<div class="q-opt">${App.renderRich(o, q.images)}</div>`).join('')}</div>` : ''}
+          ${App.optionsHtml(q, q.options)}
           ${(q.topics || []).length ? `<div class="q-topics">${q.topics.map(t => `<span class="topic-tag">${escapeHtml(t)}</span>`).join('')}</div>` : ''}
           <details class="adapt-orig-ans">
             <summary>查看原题答案与解析</summary>
@@ -531,7 +531,7 @@
       const saved = st.saved && st.saved.has(idx);
       const qtype = v.question_type || (q && q.type) || '计算题';
       const optionsHtml = (v.options && v.options.length)
-        ? `<div class="q-options">${v.options.map(o => `<div class="q-opt">${App.renderRich(o, q.images)}</div>`).join('')}</div>`
+        ? App.optionsHtml(q, v.options)
         : '';
       const metaItems = [];
       if (v.changed_vs_original) metaItems.push(['与原题主要区别', v.changed_vs_original]);

@@ -267,6 +267,67 @@ const App = {
         });
       } catch (e) { /* 忽略公式渲染错误 */ }
     }
+    // 公式渲染完成后：短选项自动横排；超宽公式/表格题限制在卡片内横向滚动
+    this.layoutOptions(container);
+    this.fixMathOverflow(container);
+  },
+
+  /**
+   * 让「一行放得下」的选项横向排列（放不下则保持竖排）
+   * 图片选项在 optionsHtml 中已直接排成等高一行的图片行；这里处理文字/公式选项
+   */
+  layoutOptions(root) {
+    if (!root || !root.querySelectorAll) return;
+    const containers = root.querySelectorAll ? root.querySelectorAll('.q-options:not(.q-opt-img-row)') : [];
+    containers.forEach(container => {
+      container.classList.remove('horizontal');
+      const opts = Array.from(container.children).filter(el => el.classList && el.classList.contains('q-opt'));
+      if (opts.length < 2) return;
+      // 含图片、换行、独立公式（$$...$$）或空选项时保持竖排
+      if (opts.some(el => el.querySelector('img') || el.querySelector('.katex-display') || el.querySelector('br'))) return;
+      const avail = container.clientWidth;
+      if (!avail) return;
+      const first = opts[0];
+      const cs = getComputedStyle(first);
+      // 用离屏探针按当前真实字体/KaTeX 渲染测量每个选项的自然宽度（不折行）
+      const probe = container.cloneNode(true);
+      probe.classList.remove('horizontal');
+      probe.setAttribute('aria-hidden', 'true');
+      probe.style.cssText = 'position:absolute;left:-99999px;top:0;visibility:hidden;pointer-events:none;display:flex;align-items:baseline;gap:24px;width:auto;max-width:none;margin:0;padding:0;white-space:nowrap;';
+      probe.style.fontSize = cs.fontSize;
+      probe.style.fontFamily = cs.fontFamily;
+      probe.style.fontWeight = cs.fontWeight;
+      probe.style.lineHeight = cs.lineHeight;
+      document.body.appendChild(probe);
+      let widths = [];
+      try {
+        widths = Array.from(probe.children).map(el => el.getBoundingClientRect().width);
+      } finally {
+        probe.remove();
+      }
+      if (widths.length !== opts.length) return;
+      const total = widths.reduce((a, b) => a + b, 0) + 24 * (opts.length - 1);
+      // 留 1.5% 余量，避免字体取整/公式边界差异造成折行
+      if (total <= avail * 0.985) container.classList.add('horizontal');
+    });
+  },
+
+  /** 超宽公式（把卡片撑破）限制在容器内横向滚动 */
+  fixMathOverflow(root) {
+    if (!root || !root.querySelectorAll) return;
+    if (root.querySelectorAll) {
+      root.querySelectorAll('.katex.math-scroll').forEach(el => el.classList.remove('math-scroll'));
+    }
+    const hosts = root.querySelectorAll('.q-stem, .q-opt, .answer-content, .variant-stem, .variant-answer-body, .variant-analysis, .preview-stem');
+    hosts.forEach(host => {
+      const hr = host.getBoundingClientRect();
+      if (!hr.width) return;
+      host.querySelectorAll('.katex').forEach(k => {
+        if (k.closest('.katex-display')) return; // 展示公式由 .katex-display 自身横向滚动
+        const r = k.getBoundingClientRect();
+        if (r.width > hr.width + 1 || r.right > hr.right + 1 || r.left < hr.left - 1) k.classList.add('math-scroll');
+      });
+    });
   },
 
   /** ============ 数据 ============ */
@@ -648,7 +709,7 @@ const App = {
         ${q.adapted ? '<span class="tag adapted">改编题</span>' : ''}
       </div>
       <div class="q-stem">${this.renderStem(q)}</div>
-      ${q.options && q.options.length ? `<div class="q-options">${q.options.map(o => `<div class="q-opt">${this.renderRich(o, q.images)}</div>`).join('')}</div>` : ''}
+      ${this.optionsHtml(q, q.options)}
       <div class="q-topics">${topicsHtml}</div>
       ${this.mistakeTagsHtml(q)}
       <div class="q-actions">
@@ -717,6 +778,12 @@ const App = {
     return ar;
   },
 
+  /** 图片按原卷宽度（cm）换算的显示宽度（px，96dpi），每张至少 56px、无 w 时按 110px，避免图行被拉得比原卷大很多 */
+  imgNaturalWidth(img) {
+    const w = img && img.w ? img.w / 2.54 * 96 : 0;
+    return Math.max(56, Math.round(w || 110));
+  },
+
   /** 多图题中图片之间的短标签（如「（图a）」「图甲」「(b)」）；空串也算 */
   isImgLabel(s) {
     s = (s || '').replace(/\s+/g, '');
@@ -725,12 +792,62 @@ const App = {
     return /^[（(]?图?[a-zA-Z0-9甲乙丙丁戊己庚辛壬癸]{1,2}[)）]?$/.test(s);
   },
 
+  /**
+   * 识别「每个选项就是一张图」的题目（如 A．[[IMG:0]] B．[[IMG:1]] C．[[IMG:2]] D．[[IMG:3]]）
+   * 返回 [{ label:'A．', id:'IMG:0', img }]；不满足时返回 null
+   */
+  imageOptionItems(options, images) {
+    const opts = Array.isArray(options) ? options : [];
+    if (opts.length < 2) return null;
+    const imgs = images || [];
+    const re = /\[\[(IMG:\d+)\]\]/g;
+    const items = [];
+    for (const opt of opts) {
+      const s = String(opt == null ? '' : opt);
+      const found = s.match(re) || [];
+      if (found.length !== 1) return null;
+      const label = s.replace(re, '').replace(/\s+/g, ' ').trim();
+      if (label.length > 8) return null;
+      const id = found[0].replace(/^\[\[|\]\]$/g, '');
+      const img = imgs.find(x => x.id === id);
+      if (!img || !img.data) return null;
+      items.push({ label, id, img });
+    }
+    return items;
+  },
+
+  /** 选项 HTML：图片选项横向等高排列；文字/公式选项交给 layoutOptions 判定是否横排 */
+  optionsHtml(q, options) {
+    const opts = Array.isArray(options) ? options : [];
+    if (!opts.length) return '';
+    const imgItems = this.imageOptionItems(opts, q.images);
+    if (imgItems) {
+      const ars = imgItems.map(it => this.imageAspect(it.img));
+      const arSum = ars.reduce((a, b) => a + b, 0) || 1;
+      // 按原卷宽度（cm→px）自适应：总和不超过原卷自然宽度，也不再超过约 340px 的行高上限
+      const natSum = imgItems.reduce((s, it) => s + this.imgNaturalWidth(it.img), 0);
+      const maxW = Math.min(Math.round(arSum * 340), Math.round(natSum + 12 * (imgItems.length - 1)));
+      const cells = imgItems.map((it, i) =>
+        `<div class="q-img-item q-opt-item" style="flex:${ars[i].toFixed(3)} 1 0">` +
+        `<img class="q-img" src="${it.img.data}" alt="选项图">` +
+        `${it.label ? `<div class="q-opt-label">${escapeHtml(it.label)}</div>` : ''}` +
+        `</div>`
+      ).join('');
+      return `<div class="q-options q-opt-img-row" style="max-width:${maxW}px">${cells}</div>`;
+    }
+    return `<div class="q-options">${opts.map(o => `<div class="q-opt">${this.renderRich(o, q.images)}</div>`).join('')}</div>`;
+  },
+
   /** 渲染富文本（题干/选项/答案/解析通用），支持图片占位符 */
   renderRich(text, images) {
     if (text == null) return '';
     const raw = String(text);
     const imgs = images || [];
-    const richText = s => escapeHtml(s).replace(/\n/g, '<br>');
+    const richText = s => {
+      // 公式内的换行先压成空格，避免被转成 <br> 把 $$...$$ / $...$ 拆断导致 KaTeX 不渲染
+      const safe = s.replace(/\$\$[\s\S]*?\$\$|\$[^$\n]*\$|\\\[[\s\S]*?\\\]|\\\([\s\S]*?\\\)/g, m => m.replace(/\n+/g, ' '));
+      return escapeHtml(safe).replace(/\n/g, '<br>');
+    };
     const imgHtml = (id, inRow) => {
       const img = imgs.find(x => x.id === id);
       if (img && img.data) {
@@ -763,7 +880,7 @@ const App = {
       const count = j - i + 1;
       let tailEnd = phs[j].end;
       let tailLabel = '';
-      if (count >= 3) {
+      if (count >= 2) {
         // 最后一张图后的短标签（单独一行，或标签后紧跟换行）
         const rest = raw.slice(phs[j].end);
         const tm = rest.match(/^[ \t]*\n?[ \t]*([^\n]{1,8})(\n|$)/);
@@ -773,14 +890,20 @@ const App = {
         }
         out += richText(raw.slice(cursor, phs[i].start));
         const cells = [];
+        let arSum = 0;
+        let natSum = 0;
         for (let k = i; k <= j; k++) {
           const item = imgHtml(phs[k].id, true);
           const label = k < j ? labels[k - i] : tailLabel;
           // flex-grow 取宽高比：每张图宽度按比例分配后，高度恰好一致
           const ar = item.img ? this.imageAspect(item.img) : 1.5;
+          arSum += ar;
+          natSum += item.img ? this.imgNaturalWidth(item.img) : 80;
           cells.push(`<div class="q-img-item" style="flex:${ar.toFixed(3)} 1 0">${item.html}${label ? `<div class="q-img-label">${escapeHtml(label)}</div>` : ''}</div>`);
         }
-        out += `<div class="q-img-row">${cells.join('')}</div>`;
+        // 按原卷宽度（cm→px）自适应，同时限制整行高度（约 340px），不把卡片拉得过长
+        const maxW = Math.min(Math.round(arSum * 340), Math.round(natSum + 12 * (count - 1)));
+        out += `<div class="q-img-row" style="max-width:${maxW}px">${cells.join('')}</div>`;
         cursor = tailEnd;
         i = j + 1;
       } else {
@@ -1093,7 +1216,7 @@ const App = {
             <span class="q-id">#${q.id.replace('#', '')}</span>
           </div>
           <div class="q-stem detail-stem">${this.renderStem(q)}</div>
-          ${q.options && q.options.length ? `<div class="q-options">${q.options.map(o => `<div class="q-opt">${this.renderRich(o, q.images)}</div>`).join('')}</div>` : ''}
+          ${this.optionsHtml(q, q.options)}
           <div class="q-topics">${topicsHtml}</div>
           ${this.mistakeTagsHtml(q)}
           <div class="q-actions">
@@ -1140,7 +1263,7 @@ const App = {
                 <span class="q-type ${q.type}">${q.type}</span>
               </div>
               <div class="q-stem">${this.renderStem(q)}</div>
-              ${q.options && q.options.length ? `<div class="q-options">${q.options.map(o => `<div class="q-opt">${this.renderRich(o, q.images)}</div>`).join('')}</div>` : ''}
+              ${this.optionsHtml(q, q.options)}
               <div class="q-actions">
                 <a class="btn-link" data-action="untoggle" data-id="${q.id}">移除</a>
                 <a class="btn-link" data-action="up" data-id="${q.id}">上移</a>
@@ -1754,6 +1877,16 @@ const App = {
     document.getElementById('mainContent').addEventListener('click', (e) => {
       if (e.target.id === 'btnExportDocx') this.exportPaper();
       if (e.target.id === 'btnClearSelected') this.clearSelected();
+    });
+
+    // 窗口宽度变化时重新判断选项横排（窄屏放不下自动退回竖排）
+    let resizeTimer = null;
+    window.addEventListener('resize', () => {
+      clearTimeout(resizeTimer);
+      resizeTimer = setTimeout(() => {
+        this.layoutOptions(document);
+        this.fixMathOverflow(document);
+      }, 150);
     });
   }
 };

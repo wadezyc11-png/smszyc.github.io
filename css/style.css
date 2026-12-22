@@ -300,13 +300,17 @@ body {
   margin: 2px 4px;
   border-radius: 4px;
 }
+/* 行内图片左右各有 4px 外边距，最大宽度要扣掉外边距，窄屏时才不会顶出卡片边框 */
+.q-stem .q-img, .q-opt .q-img, .answer-content .q-img, .preview-stem .q-img, .variant-stem .q-img { max-width: calc(100% - 8px); }
 .q-img + .q-img { margin-left: 2px; }
 /* 多图题（≥3 张，如图a/图b/图c/图d）：横向等高排列，每张图宽度按自身宽高比分配（flex-grow 取宽高比） */
 .q-img-row {
   display: flex;
   align-items: flex-start;
+  justify-content: center;
   gap: 12px;
   margin: 6px 0 8px;
+  max-width: 100%;
 }
 .q-img-item {
   display: flex;
@@ -328,7 +332,55 @@ body {
   text-align: center;
   white-space: nowrap;
 }
-/* 手机上四张图挤在一行会太小：改为两列网格，底边对齐 */
+/* 文字/公式选项：默认竖排；layoutOptions 测宽后一行放得下的加 .horizontal */
+.q-options.horizontal {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: baseline;
+  gap: 24px;
+  margin-left: 14px;
+}
+.q-options.horizontal .q-opt { margin-bottom: 0; white-space: nowrap; }
+/* 图片选项（A．[图] B．[图] C．[图] D．[图]）：与多图行一致的等高横向排列 */
+.q-options.q-opt-img-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 12px;
+  margin: 6px 0 10px 14px;
+  max-width: 100%;
+}
+.q-options.q-opt-img-row .q-opt-item { justify-content: flex-end; }
+.q-opt-label {
+  margin-top: 3px;
+  font-size: 14px;
+  line-height: 1.3;
+  text-align: center;
+  white-space: nowrap;
+}
+/* 宽展示公式 / 表格（KaTeX display）：不超过卡片宽度，超宽时在公式块内横向滚动 */
+.katex-display {
+  max-width: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+  -webkit-overflow-scrolling: touch;
+  padding: 2px 0;
+}
+.katex-display > .katex {
+  display: block;
+  width: max-content;
+  margin: 0 auto;
+  text-align: left;
+}
+/* 超长行内公式：限制在容器宽度内横向滚动，不撑出卡片边框 */
+.katex.math-scroll {
+  display: inline-block;
+  max-width: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+  vertical-align: middle;
+  -webkit-overflow-scrolling: touch;
+}
+/* 手机上多图/图片选项挤在一行会太小：改为两列网格，底边对齐 */
 @media (max-width: 640px) {
   .q-img-row {
     display: grid;
@@ -336,6 +388,12 @@ body {
     gap: 10px 12px;
   }
   .q-img-item { justify-content: flex-end; }
+  .q-options.q-opt-img-row {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px 12px;
+    max-width: 100% !important;
+  }
 }
 .img-missing {
   display: inline-block;
@@ -685,7 +743,10 @@ body {
 .modal-actions { margin-top: 16px; text-align: right; }
 
 @media (max-width: 900px) {
-  .layout { flex-direction: column; }
+  .layout { flex-direction: column; align-items: stretch; }
+  .main { width: 100%; max-width: 100%; }
+  /* 防止公式块内部的横向滚动内容把整页撑出横向滚动 */
+  html, body { max-width: 100%; overflow-x: hidden; }
   .sidebar { width: 100%; position: static; max-height: none; overflow: visible; margin: 0; padding: 0; }
   .facet-list { max-height: 280px; overflow-y: auto; }
   .paper-filter-info { margin-left: 0; flex-basis: 100%; }
